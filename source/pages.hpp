@@ -51,6 +51,9 @@ class PlayPage : public brls::List
     bool buttonIsProgress = false;
     void askArguments();
 
+    /// Rows no longer on the page, kept alive until it closes: see retire() in pages.cpp.
+    std::vector<brls::View*> retired;
+
     AlivePtr alive = std::make_shared<Alive>();
 };
 
@@ -72,6 +75,8 @@ class InstancesPage : public brls::List
 
     /// One row per instance, kept between refreshes so a refresh never deletes what has focus.
     std::vector<brls::View*> rows;
+    /// Rows no longer on the page, kept alive until it closes: see retire() in pages.cpp.
+    std::vector<brls::View*> retired;
 
     AlivePtr alive = std::make_shared<Alive>();
 };
@@ -83,6 +88,11 @@ class ModsPage : public brls::List
     ModsPage();
     ~ModsPage() override;
     void rebuild();
+
+#ifdef HORIZON_DESKTOP
+    /// The desktop harness runs a search without a keyboard.
+    void searchForTest(const std::string& words);
+#endif
 
   private:
     void runSearch(const std::string& words);
@@ -97,6 +107,7 @@ class ModsPage : public brls::List
     std::string status = "Pick a kind, then Search.";
     std::string world; // where data packs go
     std::vector<Hit> results;
+    std::vector<brls::View*> retired;
     AlivePtr alive = std::make_shared<Alive>();
 };
 
@@ -113,6 +124,7 @@ class SettingsPage : public brls::List
     void signOut();
     void focusFirst();
 
+    std::vector<brls::View*> retired;
     AlivePtr alive = std::make_shared<Alive>();
 };
 

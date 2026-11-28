@@ -59,6 +59,29 @@ class Field : public brls::InputListItem
     std::function<void(std::string)> changed;
 };
 
+/// Rows come off the page but stay alive until it closes. The library animates them for a few frames
+/// after they leave — a value change, a focus highlight — and those animations write into the row:
+/// freeing it straight away is the heap-use-after-free that killed the app whenever the list was
+/// rebuilt (a search starting, a kind changing). They are freed with the page.
+void retire(brls::List* page, std::vector<brls::View*>& keep)
+{
+    brls::Application::giveFocus(nullptr);
+
+    while (page->getViewsCount() > 0)
+    {
+        keep.push_back(page->getChild(0));
+        page->removeView(0, false);
+    }
+}
+
+/// Frees what retire() kept.
+void release(std::vector<brls::View*>& keep)
+{
+    for (brls::View* view : keep)
+        delete view;
+    keep.clear();
+}
+
 /// Is the focus somewhere inside this page? Asked before a rebuild, which deletes the rows, so the
 /// page can put the focus back on one that exists afterwards: a screen whose focused row was deleted
 /// answers nothing at all.
@@ -484,6 +507,7 @@ PlayPage::~PlayPage()
     if (livePlay == this)
         livePlay = nullptr;
     this->alive->flag = false;
+    release(this->retired);
 }
 
 void PlayPage::refresh()
@@ -507,7 +531,7 @@ void PlayPage::rebuild()
     this->pickerRow        = nullptr;
     this->playButton       = nullptr;
     this->buttonIsProgress = false;
-    this->clear();
+    retire(this, this->retired);
 
     auto& config = Config::get();
     Instance* instance = config.current();
@@ -649,6 +673,7 @@ InstancesPage::~InstancesPage()
     if (liveInstances == this)
         liveInstances = nullptr;
     this->alive->flag = false;
+    release(this->retired);
 }
 
 void InstancesPage::refresh()
@@ -674,7 +699,7 @@ void InstancesPage::rebuild()
     const bool hadFocus = holdsFocus(this);
     log("page: instances");
     this->rows.clear();
-    this->clear();
+    retire(this, this->retired);
 
     auto& config = Config::get();
 
@@ -878,15 +903,7 @@ void InstancesPage::edit(const std::string& instanceId)
     bindBack(edit);
 }
 
-void InstancesPage::focusFirst()
-{
-    for (size_t i = 0; i < this->getViewsCount(); i++)
-        if (brls::View* focus = this->getChild(i)->getDefaultFocus())
-        {
-            brls::Application::giveFocus(focus);
-            return;
-        }
-}
+void InstancesPage::focusFirst() { brls::Application::giveFocus(this); }
 
 void InstancesPage::remove(const std::string& instanceId)
 {
@@ -925,13 +942,17 @@ ModsPage::ModsPage()
     this->rebuild();
 }
 
-ModsPage::~ModsPage() { this->alive->flag = false; }
+ModsPage::~ModsPage()
+{
+    this->alive->flag = false;
+    release(this->retired);
+}
 
 void ModsPage::rebuild()
 {
     const bool hadFocus = holdsFocus(this);
     log("page: mods");
-    this->clear();
+    retire(this, this->retired);
     auto& config = Config::get();
     Instance* instance = config.current();
 
@@ -1026,21 +1047,18 @@ void ModsPage::askSearch()
         });
 }
 
-void ModsPage::focusFirst()
-{
-    for (size_t i = 0; i < this->getViewsCount(); i++)
-        if (brls::View* focus = this->getChild(i)->getDefaultFocus())
-        {
-            brls::Application::giveFocus(focus);
-            return;
-        }
-}
+#ifdef HORIZON_DESKTOP
+void ModsPage::searchForTest(const std::string& words) { this->runSearch(words); }
+#endif
+
+void ModsPage::focusFirst() { brls::Application::giveFocus(this); }
 
 void ModsPage::runSearch(const std::string& words)
 {
     const Kind searchKind = this->kind;
     this->status      = "Searching Modrinth…";
     this->results.clear();
+    log("mods: searching Modrinth for \"%s\"", words.c_str());
     this->rebuild();
 
     AlivePtr alive           = this->alive;
@@ -1049,13 +1067,15 @@ void ModsPage::runSearch(const std::string& words)
 
     Worker::get().post(
         [searchKind, words, found, error] { *found = search(searchKind, words, *error); },
-        [this, alive, found, error] {
+        [this, alive, found, error, words] {
             if (!alive->ok())
                 return;
 
             this->results = std::move(*found);
             this->status  = error->empty() ? std::to_string(this->results.size()) + " results"
                                            : *error;
+            log("mods: \"%s\" gave %zu result(s)%s%s", words.c_str(), this->results.size(),
+                error->empty() ? "" : ", ", error->c_str());
             this->rebuild();
         });
 }
@@ -1125,23 +1145,19 @@ SettingsPage::SettingsPage()
     this->rebuild();
 }
 
-SettingsPage::~SettingsPage() { this->alive->flag = false; }
-
-void SettingsPage::focusFirst()
+SettingsPage::~SettingsPage()
 {
-    for (size_t i = 0; i < this->getViewsCount(); i++)
-        if (brls::View* focus = this->getChild(i)->getDefaultFocus())
-        {
-            brls::Application::giveFocus(focus);
-            return;
-        }
+    this->alive->flag = false;
+    release(this->retired);
 }
+
+void SettingsPage::focusFirst() { brls::Application::giveFocus(this); }
 
 void SettingsPage::rebuild()
 {
     const bool hadFocus = holdsFocus(this);
     log("page: settings");
-    this->clear();
+    retire(this, this->retired);
     auto& config = Config::get();
     config.refreshAccounts();
 
@@ -1504,6 +1520,14 @@ void openScreenForTest(const std::string& name)
     auto& config = Config::get();
     const Instance* instance = config.find(config.selected);
     const std::string icon   = instance ? instance->icon : "";
+
+    if (name == "search")
+    {
+        auto* page = new ModsPage();
+        brls::Application::pushView(page);
+        page->searchForTest("smooth");
+        return;
+    }
 
     if (name == "picture")
         pushPictureChooser(icon, [](std::string value) { log("test: picture %s", value.c_str()); });

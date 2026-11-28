@@ -66,7 +66,10 @@ build_app() {
     for source in "${sources[@]}"; do
         local object="$OUT/obj/$(basename "${source%.cpp}").o"
         objects+=("$object")
-        if [ ! -f "$object" ] || [ "$source" -nt "$object" ]; then
+        # Always recompiled: a header change alters the size of a class, and an object built against
+        # the old header writes past the end of the new one. Twelve files are seconds; a heap-overflow
+        # that looks like a crash somewhere else is an afternoon.
+        if true; then
             g++ -std=c++17 -g -O1 $san -c "$source" -o "$object" \
                 -I "$HERE/compat" -I "$ROOT/source" -I "$ROOT/third_party" \
                 -I "$BOREALIS/library/include" -I "$BOREALIS/library/include/borealis/extern" \

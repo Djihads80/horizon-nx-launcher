@@ -1,33 +1,68 @@
 The left stick moves the focus.
 
 The UI navigates in four directions and the console's GLFW port hands the sticks over as raw axes,
-with no gamepad mapping, so borealis' D-pad mapping (which reads keys) never saw them: the stick did
-nothing. Past a dead zone, the left stick is the D-pad too.
+with no gamepad mapping, so the library's D-pad mapping (which reads keys) never saw them. Past a dead
+zone the left stick is the D-pad too — and only the axes the platform actually reports: the console
+hands over two, and reading past them runs off the end of its array (address Sanitizer: heap-buffer-overflow, four bytes past the joystick axes, every frame).
 
 --- a/library/lib/application.cpp
 +++ b/library/lib/application.cpp
-@@ -377,6 +377,26 @@
++++ b/library/lib/application.cpp
+@@ -375,6 +375,34 @@ bool Application::mainLoop()
+         Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_B]            = glfwGetKey(window, GLFW_KEY_BACKSPACE);
          Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_LEFT_BUMPER]  = glfwGetKey(window, GLFW_KEY_L);
          Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_RIGHT_BUMPER] = glfwGetKey(window, GLFW_KEY_R);
 +
-+        // A stick is not a D-pad, and this UI navigates in four directions: where the platform hands
-+        // the sticks over as raw axes (the console's port does, with no gamepad mapping) the left one
-+        // moves the focus too, past a dead zone so a resting stick does not.
++        // Where the platform has no gamepad mapping, the sticks still arrive as raw axes.
++        // Only what the platform actually reports: the console hands over the left stick's two axes
++        // and nothing else, and reading past them runs off the end of its array.
 +        int axisCount     = 0;
 +        const float* axes = glfwGetJoystickAxes(GLFW_JOYSTICK_1, &axisCount);
-+        if (axes && axisCount >= 2)
-+        {
-+            const float deadZone = 0.55f;
-+            if (axes[0] < -deadZone)
-+                Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] = GLFW_PRESS;
-+            else if (axes[0] > deadZone)
-+                Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] = GLFW_PRESS;
++        if (axes)
++            for (int axis = 0; axis < axisCount && axis < GLFW_GAMEPAD_AXIS_LAST; axis++)
++                Application::gamepad.axes[axis] = axes[axis];
++    }
 +
-+            if (axes[1] < -deadZone)
-+                Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_UP] = GLFW_PRESS;
-+            else if (axes[1] > deadZone)
-+                Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_DOWN] = GLFW_PRESS;
-+        }
++    // A stick is not a D-pad, and this UI navigates in four directions: the left stick moves the focus
++    // too, past a dead zone so a resting stick does not. Read from the axes either way — the console's
++    // port reports them without a gamepad mapping, which is why reading keys alone left it dead.
++    {
++        const float deadZone = 0.55f;
++        const float x        = Application::gamepad.axes[GLFW_GAMEPAD_AXIS_LEFT_X];
++        const float y        = Application::gamepad.axes[GLFW_GAMEPAD_AXIS_LEFT_Y];
++
++        if (x < -deadZone)
++            Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_LEFT] = GLFW_PRESS;
++        else if (x > deadZone)
++            Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_RIGHT] = GLFW_PRESS;
++
++        if (y < -deadZone)
++            Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_UP] = GLFW_PRESS;
++        else if (y > deadZone)
++            Application::gamepad.buttons[GLFW_GAMEPAD_BUTTON_DPAD_DOWN] = GLFW_PRESS;
      }
  
      // Trigger gamepad events
+@@ -496,7 +524,10 @@ void Application::onGamepadButtonPressed(char button, bool repeating)
+     Application::repetitionOldFocus = Application::currentFocus;
+ 
+     // Actions
++    // Only a fresh press counts. A held button repeats every frame, and when an action pops a view
++    // the focus moves to whatever is underneath: the repeat then "presses" that by itself, so picking
++    // an entry closed the chooser and left the screen below acting on the same button.
++    if (!repeating && Application::handleAction(button))
+         return;
+ 
+     // Navigation
+@@ -902,6 +933,11 @@ ThemeVariant Application::getThemeVariant()
+     return Application::currentThemeVariant;
+ }
+ 
++void Application::setThemeVariant(ThemeVariant variant)
++{
++    Application::currentThemeVariant = variant;
++}
++
+ int Application::loadFont(const char* fontName, const char* filePath)
+ {
+     return nvgCreateFont(Application::vg, fontName, filePath);
