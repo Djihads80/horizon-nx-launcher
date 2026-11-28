@@ -1,0 +1,23 @@
+A view with nothing focusable in it does not crash the scrolling.
+
+A page that only shows something — a project's description, for instance — has no focus at all, and
+the scroll code read through the null focus to find out what to keep on screen. Any such page crashed
+the app on its first drawn frame ("SIGSEGV in brls::View::getY, this=0x0").
+
+--- a/library/lib/scroll_view.cpp
++++ b/library/lib/scroll_view.cpp
+@@ -139,7 +139,13 @@
+         return false;
+ 
+     View* focusedView                  = Application::getCurrentFocus();
+-    int currentSelectionMiddleOnScreen = focusedView->getY() + focusedView->getHeight() / 2;
++
++    // A view with nothing focusable in it — a page that only shows something — has no focus, and the
++    // scroll has nothing to follow.
++    if (!focusedView)
++        return false;
++
++    int currentSelectionMiddleOnScreen = focusedView->getY() + focusedView->getHeight() / 2;
+     float newScroll                    = -(this->scrollY * contentHeight) - ((float)currentSelectionMiddleOnScreen - (float)this->middleY);
+ 
+     // Bottom boundary

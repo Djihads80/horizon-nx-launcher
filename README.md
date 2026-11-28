@@ -91,8 +91,17 @@ make-assets.py   draws the launcher's pictures and instance icons
 command line, account files, playtime formatting:
 
 ```sh
-g++ -std=c++17 -I third_party -I source tests/logic_test.cpp \
-    source/config.cpp source/util.cpp source/sha512.cpp -o /tmp/logic_test && /tmp/logic_test
+# The launcher's own plumbing needs the UI library, so this links the PC build's copy of it: run
+# desktop/build-desktop.sh once first.
+B=/path/to/borealis-legacy
+g++ -std=c++17 -DHORIZON_DESKTOP -I third_party -I source -I desktop/compat \
+    -I $B/library/include -I $B/library/include/borealis/extern \
+    -I $B/library/lib/extern/fmt/include -DBOREALIS_RESOURCES='"romfs:/"' \
+    tests/logic_test.cpp source/config.cpp source/util.cpp source/sha512.cpp \
+    $(find desktop/scratch/borealis -name '*.o' ! -name '*example*') -o /tmp/logic_test \
+    $(pkg-config --libs glfw3) -lcurl -lwebp -lpthread -ldl -lm
+mkdir -p /tmp/testroot/switch/horizon
+HORIZON_LAUNCHER_ROOT=/tmp/testroot/switch/horizon /tmp/logic_test
 ```
 
 ## On a PC, to look at the UI
