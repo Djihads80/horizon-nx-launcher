@@ -31,12 +31,27 @@ const char* kindTarget(Kind kind);
 struct Hit
 {
     std::string id, slug, title, author, description;
+    std::string iconUrl;    // the project's picture, on Modrinth's CDN
+    std::string categories; // "Adventure, Mobs", as the project lists them
     uint64_t downloads = 0;
     std::string versions; // the last few game versions it is made for
     std::string verdict;  // "Works", "Partly", "Doesn't run"
     std::string note;     // why, in the game's own words
     bool installable = false;
 };
+
+/// One project's own page: the long description, its categories and its picture.
+struct Project
+{
+    std::string title, body, iconUrl, categories;
+};
+
+/// Fetches a project's page. Blocking: call it from the worker.
+Project project(const std::string& id, std::string& error);
+
+/// Modrinth describes a project in Markdown; this is that text as a label can show it — pictures,
+/// links and emphasis markers gone, one blank line between paragraphs.
+std::string plainText(const std::string& markdown);
 
 /// Searches Modrinth for one kind. Blocking: call it from the worker.
 std::vector<Hit> search(Kind kind, const std::string& query, std::string& error);

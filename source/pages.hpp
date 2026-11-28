@@ -99,6 +99,8 @@ class ModsPage : public brls::List
     void askSearch();
     void install(size_t index);
     void pickWorld();
+    /// Opens one result's own page: picture, categories, author and Modrinth's long description.
+    void openDetail(size_t index);
     /// Focus the first row: a rebuild replaces them, and a screen whose focused row was deleted
     /// answers nothing.
     void focusFirst();

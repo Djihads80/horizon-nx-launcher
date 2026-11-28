@@ -1,5 +1,7 @@
 #include "pages.hpp"
 
+#include "pictures.hpp"
+
 #include "config.hpp"
 #include "game.hpp"
 #include "ui.hpp"
@@ -13,6 +15,8 @@
 
 namespace launcher
 {
+
+class ModDetailPage;
 
 namespace
 {
@@ -209,6 +213,14 @@ class Row : public brls::View
 
     View* getDefaultFocus() override { return this; }
 
+    /// The picture comes from the internet (a Modrinth project's icon): drawn once it has arrived, a
+    /// letter tile until then.
+    void setRemote(std::string url)
+    {
+        this->remote = std::move(url);
+        pictures::request(this->remote);
+    }
+
     /// What a row shows can change under it (a picture picked, a name edited): update it in place.
     void set(std::string file, std::string title, std::string detail, std::string value)
     {
@@ -229,10 +241,11 @@ class Row : public brls::View
         // Exactly centred in the row, whatever the row's height is.
         const int iconY = y + ((int)height - iconSize) / 2;
 
-        const int image = picture(vg, this->iconFile);
+        const int image = this->iconFile.empty() ? pictures::texture(this->remote)
+                                                 : picture(vg, this->iconFile);
         nvgBeginPath(vg);
         nvgRect(vg, (float)iconX, (float)iconY, (float)iconSize, (float)iconSize);
-        if (this->iconFile.empty())
+        if (this->iconFile.empty() && this->remote.empty())
             nvgFillColor(vg, nvgRGBA(0, 0, 0, 0));
         else if (image != 0)
             nvgFillPaint(vg,
@@ -241,6 +254,18 @@ class Row : public brls::View
         else
             nvgFillColor(vg, nvgRGBA(0, 255, 204, 46));
         nvgFill(vg);
+
+        if (image == 0 && !this->remote.empty())
+        {
+            // A letter where the picture will be, so the row still reads as the same project.
+            nvgFontFaceId(vg, ctx->fontStash->regular);
+            nvgFontSize(vg, (float)iconSize * 0.5f);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, nvgRGBA(0, 255, 204, 150));
+            const std::string letter = this->title.empty() ? "?" : this->title.substr(0, 1);
+            nvgText(vg, (float)(iconX + iconSize / 2), (float)(iconY + iconSize / 2), letter.c_str(),
+                nullptr);
+        }
 
         const float textX = (float)(iconX + iconSize + 18);
         nvgFontFaceId(vg, ctx->fontStash->regular);
@@ -272,7 +297,7 @@ class Row : public brls::View
     // Held, not pointed at: the rows outlive the function that made the page, and a gate on its
     // stack was gone by the time the first frame asked whether it was open.
     std::shared_ptr<Gate> gate;
-    std::string iconFile, title, detail, value;
+    std::string iconFile, remote, title, detail, value;
     std::function<void()> onClick;
 };
 
@@ -1022,10 +1047,15 @@ void ModsPage::rebuild()
         for (size_t i = 0; i < results.size(); i++)
         {
             const Hit& hit = results[i];
-            brls::ListItem* row = new brls::ListItem(hit.title, ellipsis(hit.description, 110),
-                hit.versions);
-            row->setValue(hit.verdict, hit.verdict != "Works");
-            row->getClickEvent()->subscribe([this, i](brls::View*) { this->install(i); });
+
+            // The project's own picture, then what it is and whether a console can run it.
+            // A row holds one line of each: the description cut to fit, then the categories.
+            std::string detail = ellipsis(hit.description, 68);
+            if (!hit.categories.empty())
+                detail += " · " + ellipsis(hit.categories, 32);
+
+            auto* row = new Row("", hit.title, detail, hit.verdict, [this, i] { this->openDetail(i); });
+            row->setRemote(hit.iconUrl);
             this->addView(row);
         }
     }
@@ -1135,6 +1165,189 @@ void ModsPage::install(size_t index)
             });
     },
         "Install");
+}
+
+// ----- One project, up close ------------------------------------------------------------------
+
+/// Where content of one kind goes inside an instance's game folder; "" when a console can't install
+/// it, with the reason in `why`.
+std::string targetFolder(Kind kind, const std::string& instanceId, const std::string& world,
+    std::string& why)
+{
+    if (kind == Kind::ResourcePack)
+        return gameDirOf(instanceId) + "/resourcepacks";
+
+    if (kind == Kind::DataPack)
+    {
+        if (world.empty())
+        {
+            why = "Pick a world first: a data pack goes into one.";
+            return "";
+        }
+        return gameDirOf(instanceId) + "/saves/" + world + "/datapacks";
+    }
+
+    why = "This kind can't be installed on the console.";
+    return "";
+}
+
+/// A project's picture, with a letter on a tile until it arrives — or when it has none.
+class IconView : public brls::View
+{
+  public:
+    IconView(std::string url, std::string letter, unsigned side)
+        : url(std::move(url))
+        , letter(std::move(letter))
+    {
+        this->setWidth(side);
+        this->setHeight(side);
+        pictures::request(this->url);
+    }
+
+    void draw(NVGcontext* vg, int x, int y, unsigned width, unsigned height, brls::Style* style,
+        brls::FrameContext* ctx) override
+    {
+        const float side  = (float)std::min(width, height);
+        const int picture = pictures::texture(this->url);
+
+        nvgBeginPath(vg);
+        nvgRect(vg, (float)x, (float)y, side, side);
+
+        if (picture != 0)
+            nvgFillPaint(vg, nvgImagePattern(vg, (float)x, (float)y, side, side, 0.0f, picture, 1.0f));
+        else
+            nvgFillColor(vg, nvgRGBA(0, 255, 204, 46));
+        nvgFill(vg);
+
+        if (picture == 0)
+        {
+            nvgFontFaceId(vg, ctx->fontStash->regular);
+            nvgFontSize(vg, side * 0.42f);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, nvgRGBA(0, 255, 204, 150));
+            nvgText(vg, (float)x + side / 2, (float)y + side / 2, this->letter.c_str(), nullptr);
+        }
+    }
+
+  private:
+    std::string url, letter;
+};
+
+/// One project, up close: picture, name, short description, categories and author down the left; the
+/// project's own description on the right, with Install above it.
+class ModDetailPage : public brls::BoxLayout
+{
+  public:
+    ModDetailPage(const Hit& hit, Kind kind, std::string world)
+        : brls::BoxLayout(brls::BoxLayoutOrientation::HORIZONTAL)
+        , hit(hit)
+        , kind(kind)
+        , world(std::move(world))
+    {
+        this->setMargins(24, 32, 24, 32);
+
+        auto* left = new brls::BoxLayout(brls::BoxLayoutOrientation::VERTICAL);
+        left->setWidth(400);
+        left->setMargins(0, 28, 0, 0);
+        left->setSpacing(12);
+        left->addView(new IconView(hit.iconUrl,
+            hit.title.empty() ? "?" : hit.title.substr(0, 1), 220));
+        left->addView(ui::text(hit.title, true, 26));
+        if (!hit.description.empty())
+            left->addView(ui::text(hit.description, true, 18));
+        if (!hit.categories.empty())
+            left->addView(ui::text("Categories\n" + hit.categories, true, 17));
+        if (!hit.author.empty())
+            left->addView(ui::text("by " + hit.author, true, 17));
+        this->addView(left);
+
+        auto* right = new brls::List();
+        right->setMargins(0, 0, 0, 0);
+        right->setSpacing(12);
+
+        // A row even when it can't be installed: a page with nothing focusable in it has no focus at
+        // all, and the list then has nothing to keep on screen.
+        right->addView(ui::item(hit.installable ? "Install" : hit.verdict, hit.note,
+            hit.installable ? std::function<void()>([this] { this->install(); }) : nullptr));
+
+        // The long description is read from the project's own page, so it is a label that fills in.
+        this->body = ui::text("Reading Modrinth's description…", true, 18);
+        right->addView(this->body);
+
+        this->addView(right, true);
+
+        auto page  = std::make_shared<Project>();
+        auto error = std::make_shared<std::string>();
+        const std::string id = hit.id;
+        AlivePtr alive       = this->alive;
+
+        Worker::get().post([id, page, error] { *page = project(id, *error); },
+            [this, alive, page, error] {
+                if (!alive->ok())
+                    return;
+
+                if (!error->empty())
+                {
+                    this->body->setText(*error);
+                    return;
+                }
+
+                // Empty once Modrinth answered with no body at all.
+                this->body->setText(page->body.empty() ? "Modrinth has no description for this one."
+                                                       : page->body);
+                log("mods: description of %s, %zu characters", this->hit.title.c_str(),
+                    page->body.size());
+            });
+    }
+
+  private:
+    void install()
+    {
+        auto& config       = Config::get();
+        Instance* instance = config.current();
+        if (!instance)
+            return;
+
+        std::string why;
+        const std::string folder = targetFolder(this->kind, instance->id, this->world, why);
+        if (folder.empty())
+        {
+            ui::alert(why);
+            return;
+        }
+
+        const Hit hit = this->hit;
+        AlivePtr alive = this->alive;
+
+        ui::confirm("Install \"" + hit.title + "\" into\n" + folder + "?", [hit, folder, alive] {
+            Worker::get().post(
+                [hit, folder] {
+                    std::string error;
+                    if (!launcher::install(hit, folder, error))
+                        log("mods: %s: %s", hit.title.c_str(), error.c_str());
+                },
+                [hit, alive] {
+                    if (!alive->ok())
+                        return;
+                    brls::Application::notify("Installed " + hit.title);
+                });
+        },
+            "Install");
+    }
+
+    Hit hit;
+    Kind kind;
+    std::string world;
+    brls::Label* body = nullptr;
+    AlivePtr alive    = std::make_shared<Alive>();
+};
+
+void ModsPage::openDetail(size_t index)
+{
+    if (index >= this->results.size())
+        return;
+
+    brls::Application::pushView(new ModDetailPage(this->results[index], this->kind, this->world));
 }
 
 // ----- Settings ------------------------------------------------------------------------------
@@ -1520,6 +1733,23 @@ void openScreenForTest(const std::string& name)
     auto& config = Config::get();
     const Instance* instance = config.find(config.selected);
     const std::string icon   = instance ? instance->icon : "";
+
+    if (name == "detail")
+    {
+        // A real project, so the page has a description to fetch and a picture to draw.
+        Hit hit;
+        hit.id          = "sodium";
+        hit.title       = "Sodium";
+        hit.description = "A modern rendering engine for Minecraft that greatly improves performance.";
+        hit.categories  = "Optimization";
+        hit.author      = "jellysquid3";
+        hit.verdict     = "Doesn't run";
+        hit.note        = "A Java mod: Horizon has no Java runtime.";
+        hit.iconUrl =
+            "https://cdn.modrinth.com/data/AANobbMI/295862f4724dc3f78df3447ad6072b2dcd3ef0c9_96.webp";
+        brls::Application::pushView(new ModDetailPage(hit, Kind::Mod, ""));
+        return;
+    }
 
     if (name == "search")
     {

@@ -23,6 +23,7 @@ extern "C" void nvExit(void);
 #include <switch.h>
 #include "config.hpp"
 #include "pages.hpp"
+#include "selfshot.hpp"
 #include "ui.hpp"
 #include "util.hpp"
 
@@ -136,6 +137,12 @@ int main(int argc, char** argv)
     // so it can be looked at. Nothing on a console reads this.
     if (const char* screen = std::getenv("HORIZON_SCREEN"))
         openScreenForTest(screen);
+
+    // HORIZON_SHOT=/path/shot.bmp: photographs its own window after a few frames and closes, so the
+    // UI can be looked at without a screenshot tool — the desktop session this runs in is Wayland,
+    // where capturing another window is its own problem, and a console has no tool at all.
+    if (const char* shot = std::getenv("HORIZON_SHOT"))
+        startSelfCapture(shot);
 
     if (std::getenv("HORIZON_INSTALL"))
         installGameForTest([](bool ok, std::string error) {

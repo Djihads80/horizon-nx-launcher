@@ -54,7 +54,7 @@ CXXFLAGS := $(CXXFLAGS) -DBOREALIS_RESOURCES="\"romfs:/\""
 # The launcher's own libraries, after borealis' own list. `-lnx` comes again after curl: curl's
 # object files call libnx's sockets (`getaddrinfo`, `inet_pton`), and a static archive only pulls
 # what is still missing where it sits.
-LIBS      += -lcurl -lnx -lz
+LIBS      += -lcurl -lwebp -lnx -lz
 
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))

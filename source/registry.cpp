@@ -65,6 +65,33 @@ void explain(Kind kind, Hit& hit)
     }
 }
 
+/// A string field, or "" — Modrinth sends null for a field it has nothing for, and json::value()
+/// throws when the type doesn't match what it was asked for.
+std::string field(const json& item, const char* name)
+{
+    auto it = item.find(name);
+    return it != item.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+/// A list of names ("Adventure, Mobs"), or "" — the same, for an array of strings.
+std::string listField(const json& item, const char* name)
+{
+    auto it = item.find(name);
+    if (it == item.end() || !it->is_array())
+        return "";
+
+    std::string out;
+    for (const json& entry : *it)
+    {
+        if (!entry.is_string())
+            continue;
+        if (!out.empty())
+            out += ", ";
+        out += entry.get<std::string>();
+    }
+    return out;
+}
+
 std::string joinVersions(const json& value, Kind kind)
 {
     if (!value.is_array())
@@ -226,12 +253,15 @@ std::vector<Hit> search(Kind kind, const std::string& query, std::string& error)
     for (const json& item : value["hits"])
     {
         Hit hit;
-        hit.id          = item.value("project_id", "");
-        hit.slug        = item.value("slug", "");
-        hit.title       = item.value("title", "");
-        hit.author      = item.value("author", "");
-        hit.description = item.value("description", "");
-        hit.downloads   = item.value("downloads", 0ULL);
+        hit.id          = field(item, "project_id");
+        hit.slug        = field(item, "slug");
+        hit.title       = field(item, "title");
+        hit.author      = field(item, "author");
+        hit.description = field(item, "description");
+        hit.iconUrl     = field(item, "icon_url");
+        hit.categories  = listField(item, "categories");
+        if (item.contains("downloads") && item["downloads"].is_number_unsigned())
+            hit.downloads = item["downloads"].get<uint64_t>();
         if (item.contains("versions"))
             hit.versions = joinVersions(item["versions"], kind);
         if (hit.id.empty() || hit.title.empty())
@@ -298,6 +328,180 @@ bool install(const Hit& hit, const std::string& folder, std::string& error)
     log("mods: installed %s", target.c_str());
     return true;
 }
+
+Project project(const std::string& id, std::string& error)
+{
+    Project page;
+
+    HttpResult result =
+        httpRequest("GET", std::string(API) + "/project/" + urlEncode(id), {}, "",
+            { "Accept: application/json" });
+    if (!result.error.empty())
+    {
+        error = result.error;
+        return page;
+    }
+    if (!result.ok())
+    {
+        error = "Modrinth did not answer (" + std::to_string(result.status) + ").";
+        return page;
+    }
+
+    json value = json::parse(result.body, nullptr, false);
+    if (value.is_discarded() || !value.is_object())
+    {
+        error = "Modrinth's answer could not be read.";
+        return page;
+    }
+
+    page.title      = field(value, "title");
+    page.iconUrl    = field(value, "icon_url");
+    page.categories = listField(value, "categories");
+    page.body       = plainText(field(value, "body"));
+    if (page.title.empty())
+        error = "That project's page came back empty.";
+    return page;
+}
+
+namespace
+{
+
+/// One pass: pictures dropped, links kept by their words, markup and HTML tags gone.
+std::string stripOnce(const std::string& markdown);
+
+} // namespace
+
+std::string plainText(const std::string& markdown)
+{
+    // Markdown nests — a picture inside a link inside a link — so this runs until nothing changes,
+    // which takes two or three passes at most.
+    std::string text = stripOnce(markdown);
+    for (int pass = 0; pass < 3; pass++)
+    {
+        std::string next = stripOnce(text);
+        if (next == text)
+            break;
+        text = std::move(next);
+    }
+    return text;
+}
+
+namespace
+{
+
+std::string stripOnce(const std::string& markdown)
+{
+    std::string text;
+    text.reserve(markdown.size());
+
+    for (size_t i = 0; i < markdown.size(); i++)
+    {
+        const char c = markdown[i];
+
+        // A picture or a link: keep what it says, drop where it points.
+        if (c == '[' || (c == '!' && i + 1 < markdown.size() && markdown[i + 1] == '['))
+        {
+            const bool picture = c == '!';
+            const size_t open  = picture ? i + 1 : i;
+            const size_t close = markdown.find(']', open);
+            const size_t paren = close == std::string::npos ? std::string::npos
+                                                           : markdown.find('(', close);
+            if (close != std::string::npos && paren == close + 1)
+            {
+                const size_t end = markdown.find(')', paren);
+                if (end != std::string::npos)
+                {
+                    if (!picture)
+                        text += markdown.substr(open + 1, close - open - 1);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        // A horizontal rule is a line of nothing but punctuation: the whole line goes.
+        if ((c == '-' || c == '*' || c == '_' || c == '=') && (i == 0 || markdown[i - 1] == '\n'))
+        {
+            size_t end = markdown.find('\n', i);
+            if (end == std::string::npos)
+                end = markdown.size();
+
+            bool rule = end - i >= 3;
+            for (size_t at = i; rule && at < end; at++)
+                if (markdown[at] != c && markdown[at] != ' ' && markdown[at] != '\r')
+                    rule = false;
+
+            if (rule)
+            {
+                i = end;
+                continue;
+            }
+        }
+
+        // A backslash escapes what follows it: the star after it is a star, not emphasis.
+        if (c == 92 && i + 1 < markdown.size())
+        {
+            text += markdown[i + 1];
+            i++;
+            continue;
+        }
+
+        // An HTML tag, which Modrinth's descriptions are full of: gone with its attributes, comments
+        // included. Nothing in prose compares with < or >, so a bare one goes too.
+        if (c == '<')
+        {
+            const size_t end = markdown.find('>', i);
+            if (end != std::string::npos && end - i < 400)
+            {
+                const bool block = markdown.compare(i, 2, "<p") == 0
+                    || markdown.compare(i, 4, "<cen") == 0 || markdown.compare(i, 5, "</cen") == 0
+                    || markdown.compare(i, 2, "<h") == 0 || markdown.compare(i, 3, "</p") == 0;
+
+                if (block || text.empty() || text.back() == '\n')
+                    text += '\n';
+                else if (text.back() != ' ')
+                    text += ' ';
+                i = end;
+                continue;
+            }
+        }
+
+        // Emphasis, code and heading markers: noise around the words.
+        if (c == '*' || c == '_' || c == '`' || c == '>' || c == '#')
+            continue;
+
+        // A run of line breaks and indentation becomes one line break, and never more than one empty
+        // line between paragraphs.
+        if (c == '\n')
+        {
+            while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+                text.pop_back();
+
+            const bool emptyLine = text.size() >= 2 && text[text.size() - 1] == '\n'
+                && text[text.size() - 2] == '\n';
+            if (!emptyLine)
+                text += '\n';
+
+            while (i + 1 < markdown.size()
+                && (markdown[i + 1] == '\n' || markdown[i + 1] == ' ' || markdown[i + 1] == '\t'))
+                i++;
+            continue;
+        }
+
+        // Tabs are indentation, not text.
+        if (c == '\t')
+        {
+            text += ' ';
+            continue;
+        }
+
+        text += c;
+    }
+
+    return trim(text);
+}
+
+} // namespace
 
 std::vector<std::string> worlds(const std::string& gameDir)
 {
