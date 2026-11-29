@@ -996,8 +996,22 @@ const char* tabLabel(Kind kind)
     }
 }
 
-/// The sub-tabs across the top of the Mods tab: four words on one line, the one in use filled in.
-/// Drawn here rather than as list rows because a row is a whole line, and these are a tab bar.
+/// A "<" or ">" at the end of the tab bar: the button that walks the sub-tabs.
+void chevron(NVGcontext* vg, float x, float middle, float size, bool left, NVGcolor color)
+{
+    const float tip = left ? -size * 0.5f : size * 0.5f;
+    nvgBeginPath(vg);
+    nvgMoveTo(vg, x - tip, middle - size);
+    nvgLineTo(vg, x + tip, middle);
+    nvgLineTo(vg, x - tip, middle + size);
+    nvgStrokeWidth(vg, 2.5f);
+    nvgStrokeColor(vg, color);
+    nvgStroke(vg);
+}
+
+/// The sub-tabs across the top of the Mods tab, the way the console's own screens draw them: the four
+/// names in a row with the one in use picked out in the accent colour and underlined, and a chevron at
+/// each end for L and R. Drawn here rather than as list rows because a row is a whole line.
 class ContentTabs : public brls::View
 {
   public:
@@ -1005,7 +1019,7 @@ class ContentTabs : public brls::View
         : labels(labels)
         , active(active)
     {
-        this->setHeight(56);
+        this->setHeight(52);
     }
 
     void setActive(unsigned index)
@@ -1022,32 +1036,51 @@ class ContentTabs : public brls::View
         if (this->labels.empty() || width == 0)
             return;
 
-        const float gap   = 10.0f;
-        const float pill  = ((float)width - gap * (float)(this->labels.size() + 1)) /
-            (float)this->labels.size();
-        const float pillY = (float)y + 6.0f;
-        const float pillH = (float)height - 12.0f;
-
         nvgFontFaceId(vg, ctx->fontStash->regular);
         nvgFontSize(vg, 21.0f);
-        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+
+        // Measured, so the row of names sits centred whatever they say, and the underline is as wide
+        // as the name above it.
+        const float gap = 38.0f;
+        std::vector<float> widths(this->labels.size(), 0.0f);
+        float total = 0.0f;
+        for (size_t i = 0; i < this->labels.size(); i++)
+        {
+            float bounds[4];
+            nvgTextBounds(vg, 0.0f, 0.0f, this->labels[i].c_str(), nullptr, bounds);
+            widths[i] = bounds[2] - bounds[0];
+            total += widths[i];
+        }
+        total += gap * (float)(this->labels.size() - 1);
+
+        float left = (float)x + ((float)width - total) / 2.0f;
+        const float textY = (float)y + (float)height * 0.45f;
+        const float lineY = (float)y + (float)height - 14.0f;
 
         for (size_t i = 0; i < this->labels.size(); i++)
         {
-            const float left = (float)x + gap + (float)i * (pill + gap);
+            const bool on = i == this->active;
+            const NVGcolor ink = on ? ctx->theme->activeTabColor : ctx->theme->descriptionColor;
 
-            if (i == this->active)
+            nvgFillColor(vg, ink);
+            nvgText(vg, left, textY, this->labels[i].c_str(), nullptr);
+
+            if (on)
             {
                 nvgBeginPath(vg);
-                nvgRoundedRect(vg, left, pillY, pill, pillH, pillH / 2.0f);
-                nvgFillColor(vg, ctx->theme->highlightBackgroundColor);
+                nvgRoundedRect(vg, left - 6.0f, lineY, widths[i] + 12.0f, 3.5f, 1.75f);
+                nvgFillColor(vg, ink);
                 nvgFill(vg);
             }
 
-            nvgFillColor(
-                vg, i == this->active ? ctx->theme->textColor : ctx->theme->descriptionColor);
-            nvgText(vg, left + pill / 2.0f, pillY + pillH / 2.0f, this->labels[i].c_str(), nullptr);
+            left += widths[i] + gap;
         }
+
+        // The buttons at either end, greyed: the hints at the bottom say what they are for.
+        const NVGcolor dim = ctx->theme->descriptionColor;
+        chevron(vg, (float)x + 18.0f, textY, 6.0f, true, dim);
+        chevron(vg, (float)x + (float)width - 18.0f, textY, 6.0f, false, dim);
     }
 
   private:
@@ -1550,11 +1583,16 @@ class BrowsePage : public brls::List
     void askSearch();
     /// Opens one result's own page: picture, categories, author and Modrinth's long description.
     void openDetail(size_t index);
+    /// Puts the focus on a row: the list's own default focus is its content view, which has nothing to
+    /// navigate and answers no button but Back.
+    void focusRow(brls::View* row);
 
     Kind kind;
     std::string world;
     std::string status = "Type what to look for: the results come from Modrinth.";
     std::vector<Hit> results;
+    brls::View* firstResult = nullptr; // so a finished search lands on what it found
+    brls::View* searchRow   = nullptr; // and so the search row keeps the focus while it waits
     std::vector<brls::View*> retired;
     AlivePtr alive = std::make_shared<Alive>();
 };
@@ -1563,9 +1601,12 @@ void BrowsePage::rebuild()
 {
     const bool hadFocus = holdsFocus(this);
     retire(this, this->retired);
+    this->firstResult = nullptr;
+    this->searchRow   = nullptr;
 
     this->addView(new brls::Header(tabLabel(this->kind)));
-    this->addView(ui::item("Search…", this->status, [this] { this->askSearch(); }));
+    this->searchRow = ui::item("Search…", this->status, [this] { this->askSearch(); });
+    this->addView(this->searchRow);
 
     if (!this->results.empty())
     {
@@ -1582,6 +1623,9 @@ void BrowsePage::rebuild()
             auto* row = new Row("", hit.title, detail, hit.verdict, [this, i] { this->openDetail(i); });
             row->setRemote(hit.iconUrl);
             this->addView(row);
+
+            if (!this->firstResult)
+                this->firstResult = row;
         }
     }
 
@@ -1589,8 +1633,15 @@ void BrowsePage::rebuild()
                            "installed.",
         true, 16));
 
+    // A rebuild replaces the row the focus was on; without this the focus falls to the list itself,
+    // which has nothing to navigate and answers no button but Back.
     if (hadFocus)
-        brls::Application::giveFocus(this);
+        this->focusRow(this->firstResult);
+}
+
+void BrowsePage::focusRow(brls::View* row)
+{
+    brls::Application::giveFocus(row ? row : this->searchRow);
 }
 
 void BrowsePage::askSearch()
@@ -1626,6 +1677,7 @@ void BrowsePage::search(const std::string& words)
             log("mods: \"%s\" gave %zu result(s)%s%s", words.c_str(), this->results.size(),
                 error->empty() ? "" : ", ", error->c_str());
             this->rebuild();
+            this->focusRow(this->firstResult);
         });
 }
 
