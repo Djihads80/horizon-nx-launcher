@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,19 @@ struct Project
 {
     std::string title, body, iconUrl, categories;
 };
+
+/// What one file belongs to, as Modrinth knows it from the file's SHA-512.
+struct Owner
+{
+    std::string project, title, iconUrl;
+};
+
+/// Asks Modrinth what a file is by its content: one request for any number of hashes. Blocking: call
+/// it from the worker. `owner` keeps the project's id, name and picture, "" when nothing has it.
+bool ownerOf(const std::string& sha512, Owner& owner, std::string& error);
+
+/// The same for several hashes at once — one POST rather than one per file.
+std::map<std::string, Owner> ownersOf(const std::vector<std::string>& sha512s);
 
 /// Fetches a project's page. Blocking: call it from the worker.
 Project project(const std::string& id, std::string& error);

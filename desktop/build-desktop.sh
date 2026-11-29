@@ -81,7 +81,7 @@ build_app() {
     # Borealis' own objects, minus the example's main().
     mapfile -t borealis_objects < <(find "${BR_BLD:-$OUT/borealis}" -name '*.o' ! -name '*example*' | sort)
     g++ $san "${objects[@]}" "${borealis_objects[@]}" -o "$OUT/horizon-launcher" \
-        $(pkg-config --libs glfw3) -lcurl -lwebp -lpthread -ldl -lm
+        $(pkg-config --libs glfw3) -lcurl -lwebp -lz -lpthread -ldl -lm
     echo "==> $OUT/horizon-launcher"
 }
 

@@ -2,6 +2,7 @@
 #include "sha512.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 namespace launcher
@@ -102,27 +103,6 @@ void compress(uint64_t h[8], const unsigned char* block)
     h[4] += e; h[5] += f; h[6] += g; h[7] += k;
 }
 
-/// The state after `data`, with the padding of FIPS 180-4 applied.
-void digest(const std::string& data, uint64_t h[8])
-{
-    for (int i = 0; i < 8; i++) h[i] = IV[i];
-
-    size_t full = data.size() / 128 * 128;
-    for (size_t off = 0; off < full; off += 128)
-        compress(h, reinterpret_cast<const unsigned char*>(data.data()) + off);
-
-    unsigned char block[256];
-    size_t rest = data.size() - full;
-    for (size_t i = 0; i < rest; i++) block[i] = (unsigned char)data[full + i];
-    block[rest] = 0x80;
-    size_t padded = rest + 1 + 16 <= 128 ? 128 : 256;
-    for (size_t i = rest + 1; i < padded; i++) block[i] = 0;
-    uint64_t bits = (uint64_t)data.size() * 8;
-    for (int i = 0; i < 8; i++) block[padded - 1 - i] = (unsigned char)(bits >> (8 * i));
-    for (size_t off = 0; off < padded; off += 128)
-        compress(h, block + off);
-}
-
 std::string toHex(const uint64_t h[8])
 {
     static const char* digits = "0123456789abcdef";
@@ -138,21 +118,82 @@ std::string toHex(const uint64_t h[8])
     return out;
 }
 
+/// The hash as it is built up, so a file is read in blocks: a resource pack or a mod can be hundreds of
+/// megabytes, and a console's memory cannot hold one to hash it.
+struct Sha512
+{
+    uint64_t state[8];
+    unsigned char block[128];
+    size_t used  = 0;
+    uint64_t size = 0;
+
+    Sha512()
+    {
+        for (int i = 0; i < 8; i++)
+            state[i] = IV[i];
+    }
+
+    void update(const unsigned char* data, size_t count)
+    {
+        this->size += count;
+        while (count > 0)
+        {
+            const size_t take = count < sizeof(this->block) - this->used
+                ? count
+                : sizeof(this->block) - this->used;
+            std::memcpy(this->block + this->used, data, take);
+            this->used += take;
+            data += take;
+            count -= take;
+
+            if (this->used == sizeof(this->block))
+            {
+                compress(this->state, this->block);
+                this->used = 0;
+            }
+        }
+    }
+
+    /// The digest, with the padding of FIPS 180-4.
+    std::string hex()
+    {
+        const uint64_t bits = this->size * 8;
+        unsigned char tail[256] = { 0 };
+        const size_t rest       = this->used;
+        std::memcpy(tail, this->block, rest);
+        tail[rest] = 0x80;
+        const size_t padded = rest + 1 + 16 <= 128 ? 128 : 256;
+        for (int i = 0; i < 8; i++)
+            tail[padded - 1 - i] = (unsigned char)(bits >> (8 * i));
+        for (size_t off = 0; off < padded; off += 128)
+            compress(this->state, tail + off);
+        return toHex(this->state);
+    }
+};
+
 } // namespace
 
 std::string sha512Hex(const std::string& data)
 {
-    uint64_t h[8];
-    digest(data, h);
-    return toHex(h);
+    Sha512 hash;
+    hash.update(reinterpret_cast<const unsigned char*>(data.data()), data.size());
+    return hash.hex();
 }
 
 std::string sha512FileHex(const std::string& path)
 {
-    std::string data;
-    if (!readFile(path, data))
+    FILE* file = ::fopen(path.c_str(), "rb");
+    if (!file)
         return "";
-    return sha512Hex(data);
+
+    Sha512 hash;
+    std::vector<unsigned char> block(64 * 1024);
+    size_t got = 0;
+    while ((got = ::fread(block.data(), 1, block.size(), file)) > 0)
+        hash.update(block.data(), got);
+    ::fclose(file);
+
+    return hash.hex();
 }
 
 } // namespace launcher

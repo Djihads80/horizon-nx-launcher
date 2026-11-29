@@ -1,6 +1,7 @@
 #include "pages.hpp"
 
 #include "content.hpp"
+#include "icons.hpp"
 
 #include "pictures.hpp"
 
@@ -232,6 +233,14 @@ class Row : public brls::View
         pictures::request(this->remote);
     }
 
+    /// The picture a row wears can be worked out later — a pack's own `pack.png`, a project's icon
+    /// looked up by the file's hash. The slot fills in and the row draws it from then on.
+    void setIconSlot(std::shared_ptr<icons::Slot> slot)
+    {
+        this->iconSlot = std::move(slot);
+        this->invalidate();
+    }
+
     /// What a row shows can change under it (a picture picked, a name edited): update it in place.
     void set(std::string file, std::string title, std::string detail, std::string value)
     {
@@ -252,8 +261,13 @@ class Row : public brls::View
         // Exactly centred in the row, whatever the row's height is.
         const int iconY = y + ((int)height - iconSize) / 2;
 
-        const int image = this->iconFile.empty() ? pictures::texture(this->remote)
-                                                 : picture(vg, this->iconFile);
+        // A picture that arrived later comes as a file on the card (a pack's own `pack.png`) or as an
+        // address (a project's icon, in whatever format Modrinth served).
+        const std::string fromSlot = this->iconSlot ? this->iconSlot->path : "";
+        const std::string url      = this->iconSlot && !this->iconSlot->url.empty() ? this->iconSlot->url
+                                                                                   : this->remote;
+        const std::string local    = fromSlot.empty() ? this->iconFile : fromSlot;
+        const int image            = local.empty() ? pictures::texture(url) : picture(vg, local);
         // The "+" of Browse Content has neither a picture nor an address, and still wants a tile.
         const bool tile = !this->letter.empty() || !this->remote.empty();
         nvgBeginPath(vg);
@@ -315,6 +329,7 @@ class Row : public brls::View
     std::function<void()> onClick;
     unsigned iconSide = 0;
     std::string letter;
+    std::shared_ptr<icons::Slot> iconSlot;
 };
 
 /// A picture an instance can wear: none, one of the launcher's, or one from the SD card.
@@ -1274,8 +1289,7 @@ void ModsPage::rebuild()
         auto* row = new Row("", item.title, ellipsis(item.file, 52),
             item.bytes != 0 ? humanSize(item.bytes) : "", nullptr, nullptr, 64,
             item.title.empty() ? "?" : item.title.substr(0, 1));
-        if (!item.icon.empty())
-            row->setRemote(item.icon);
+        row->setIconSlot(icons::request(kind, id, this->world, item.file));
 
         const std::string title = item.title;
         const std::string file  = item.file;

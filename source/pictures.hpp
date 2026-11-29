@@ -20,5 +20,9 @@ int texture(const std::string& url);
 /// Whether it has arrived but no texture has been made yet (something should draw, so it can be).
 bool arrived(const std::string& url);
 
+/// The file the picture for `url` is kept in, or "" when it has not been fetched. The icon cache
+/// reuses it rather than downloading a project's picture twice.
+std::string cachedPath(const std::string& url);
+
 } // namespace pictures
 } // namespace launcher

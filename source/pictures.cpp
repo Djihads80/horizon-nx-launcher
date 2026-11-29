@@ -121,6 +121,15 @@ int texture(const std::string& url)
     return entry.texture;
 }
 
+std::string cachedPath(const std::string& url)
+{
+    if (url.empty())
+        return "";
+
+    const std::string file = fileFor(url);
+    return exists(file) ? file : "";
+}
+
 bool arrived(const std::string& url)
 {
     auto it = cache.find(url);

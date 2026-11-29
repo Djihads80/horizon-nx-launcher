@@ -3,6 +3,8 @@
 #include "sha512.hpp"
 #include "util.hpp"
 
+#include <algorithm>
+
 #include <json.hpp>
 
 using nlohmann::json;
@@ -336,6 +338,117 @@ bool install(const Hit& hit, const std::string& folder, std::string& installed, 
 
     log("mods: installed %s", target.c_str());
     installed = file.name;
+    return true;
+}
+
+namespace
+{
+
+/// The projects behind a list of versions: one request for all the ids, so a list of files costs two
+/// requests and not two per file.
+std::map<std::string, Owner> projectsFor(const std::vector<std::string>& ids)
+{
+    std::map<std::string, Owner> owners;
+    if (ids.empty())
+        return owners;
+
+    std::string list;
+    for (const std::string& id : ids)
+    {
+        if (!list.empty())
+            list += ",";
+        list += "\"" + id + "\"";
+    }
+
+    HttpResult result = httpRequest("GET",
+        std::string(API) + "/projects?ids=[" + urlEncode(list) + "]", {}, "",
+        { "Accept: application/json" });
+    if (!result.ok())
+    {
+        log("mods: /projects said %ld", result.status);
+        return owners;
+    }
+
+    json value = json::parse(result.body, nullptr, false);
+    if (value.is_discarded() || !value.is_array())
+        return owners;
+
+    for (const json& item : value)
+    {
+        Owner owner;
+        owner.project = field(item, "id");
+        owner.title   = field(item, "title");
+        owner.iconUrl = field(item, "icon_url");
+        if (!owner.project.empty())
+            owners[owner.project] = owner;
+    }
+    return owners;
+}
+
+} // namespace
+
+std::map<std::string, Owner> ownersOf(const std::vector<std::string>& sha512s)
+{
+    std::map<std::string, Owner> owners;
+    if (sha512s.empty())
+        return owners;
+
+    std::string hashes;
+    for (const std::string& hash : sha512s)
+    {
+        if (!hashes.empty())
+            hashes += ",";
+        hashes += "\"" + lower(hash) + "\"";
+    }
+
+    HttpResult result = httpRequest("POST", std::string(API) + "/version_files", {},
+        "{\"hashes\":[" + hashes + "],\"algorithm\":\"sha512\"}", { "Accept: application/json" });
+    if (!result.ok())
+    {
+        log("mods: /version_files said %ld", result.status);
+        return owners;
+    }
+
+    json value = json::parse(result.body, nullptr, false);
+    if (value.is_discarded() || !value.is_object())
+        return owners;
+
+    // hash -> version -> project id, then the projects in one request.
+    std::map<std::string, std::string> projects;
+    std::vector<std::string> ids;
+    for (auto it = value.begin(); it != value.end(); ++it)
+    {
+        if (!it->is_object())
+            continue;
+        const std::string project = field(*it, "project_id");
+        if (project.empty())
+            continue;
+        projects[lower(it.key())] = project;
+        if (std::find(ids.begin(), ids.end(), project) == ids.end())
+            ids.push_back(project);
+    }
+
+    const std::map<std::string, Owner> found = projectsFor(ids);
+    for (const auto& entry : projects)
+    {
+        auto owner = found.find(entry.second);
+        if (owner != found.end())
+            owners[entry.first] = owner->second;
+    }
+    return owners;
+}
+
+bool ownerOf(const std::string& sha512, Owner& owner, std::string& error)
+{
+    const std::map<std::string, Owner> owners = ownersOf({ sha512 });
+    auto found = owners.find(lower(sha512));
+    if (found == owners.end())
+    {
+        error = "Modrinth does not know this file.";
+        return false;
+    }
+
+    owner = found->second;
     return true;
 }
 

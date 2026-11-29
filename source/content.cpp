@@ -117,10 +117,11 @@ std::vector<Item> installed(Kind kind, const std::string& instanceId, const std:
             auto record = records->find(name);
             if (record != records->end() && record->is_object())
             {
-                item.title  = record->value("title", std::string());
-                item.author = record->value("author", std::string());
-                item.icon   = record->value("icon", std::string());
-                item.known  = true;
+                item.title   = record->value("title", std::string());
+                item.author  = record->value("author", std::string());
+                item.icon    = record->value("icon", std::string());
+                item.project = record->value("id", std::string());
+                item.known   = true;
             }
         }
 
@@ -130,6 +131,53 @@ std::vector<Item> installed(Kind kind, const std::string& instanceId, const std:
     }
 
     return items;
+}
+
+bool find(Kind kind, const std::string& instanceId, const std::string& world,
+    const std::string& file, Item& item)
+{
+    const std::string where = folder(kind, instanceId, world);
+    if (where.empty())
+        return false;
+
+    item.file = file;
+    if (!fileSize(where + "/" + file, item.bytes))
+        return false;
+
+    const json store    = load();
+    const json* records = recordsAt(store, kind, instanceId, world);
+    if (!records)
+        return false;
+
+    auto record = records->find(file);
+    if (record == records->end() || !record->is_object())
+        return false;
+
+    item.title   = record->value("title", std::string());
+    item.author  = record->value("author", std::string());
+    item.icon    = record->value("icon", std::string());
+    item.project = record->value("id", std::string());
+    item.known   = true;
+    return true;
+}
+
+void learn(Kind kind, const std::string& instanceId, const std::string& world,
+    const std::string& file, const std::string& project, const std::string& title,
+    const std::string& iconUrl)
+{
+    if (instanceId.empty() || file.empty() || kindKey(kind)[0] == '\0')
+        return;
+
+    json store   = load();
+    json record { { "title", title }, { "author", "" }, { "icon", iconUrl }, { "id", project } };
+
+    if (kind == Kind::DataPack)
+        store[instanceId][kindKey(kind)][world][file] = record;
+    else
+        store[instanceId][kindKey(kind)][file] = record;
+
+    writeFileAtomic(storePath(), store.dump(2));
+    log("content: %s turned out to be %s", file.c_str(), title.c_str());
 }
 
 void remember(Kind kind, const std::string& instanceId, const std::string& world,

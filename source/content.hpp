@@ -24,7 +24,8 @@ struct Item
     std::string file;   // the name on the SD card
     std::string title;  // the project's name, or the file's when the launcher doesn't know it
     std::string author;
-    std::string icon;   // Modrinth's picture for it, "" when unknown
+    std::string icon;    // Modrinth's picture for it, "" when unknown
+    std::string project; // Modrinth's project id, "" when unknown
     uint64_t bytes = 0;
     bool known = false; // the launcher knows where this file came from
 };
@@ -35,6 +36,16 @@ std::string folder(Kind kind, const std::string& instanceId, const std::string& 
 
 /// Every file installed for one kind, sorted by name, with what is remembered about each.
 std::vector<Item> installed(Kind kind, const std::string& instanceId, const std::string& world);
+
+/// One file's record, when the launcher has one.
+bool find(Kind kind, const std::string& instanceId, const std::string& world,
+    const std::string& file, Item& item);
+
+/// Records what a file turned out to be, found by its content rather than by installing it: used when
+/// Modrinth is asked what a file nobody installed came from.
+void learn(Kind kind, const std::string& instanceId, const std::string& world,
+    const std::string& file, const std::string& project, const std::string& title,
+    const std::string& iconUrl);
 
 /// Remembers what an installed file came from.
 void remember(Kind kind, const std::string& instanceId, const std::string& world,
