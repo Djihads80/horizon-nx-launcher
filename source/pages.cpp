@@ -1,6 +1,8 @@
 #include "pages.hpp"
 
 #include "content.hpp"
+
+#include "markdown.hpp"
 #include "icons.hpp"
 
 #include "pictures.hpp"
@@ -1480,85 +1482,221 @@ class IconView : public brls::View
     std::string url, letter;
 };
 
-/// Long text that can be read to the end. The library scrolls a list only to follow the focus, and a
-/// description has nothing under it to focus, so everything past the first screenful used to be
-/// unreachable: this wraps the text to its own width, clips it to its own box and is moved by the
-/// page's Up and Down.
-class TextView : public brls::View
+/// A project's description drawn the way a console can draw it: headings bigger, bold and italic where
+/// the Markdown says so, bullets of their own, paragraphs wrapped to the box. It scrolls itself — the
+/// page sends Up and Down — and glides to where it was sent instead of jumping there.
+class RichText : public brls::View
 {
   public:
-    TextView(std::string text, unsigned fontSize)
-        : text(std::move(text))
-        , fontSize(fontSize)
+    explicit RichText(std::string value)
+        : markdown(std::move(value))
     {
+        this->blocks = markdownBlocks(this->markdown);
     }
 
-    /// New text — the description arrives from the network once the page is up: back to the top, and
-    /// the next draw measures it again.
     void setText(std::string value)
     {
-        this->text    = std::move(value);
-        this->offset  = 0.0f;
-        this->content = 0.0f;
+        this->markdown  = std::move(value);
+        this->blocks    = markdownBlocks(this->markdown);
+        this->laidWidth = 0.0f;
+        this->target    = 0.0f;
+        this->offset    = 0.0f;
+        this->content   = 0.0f;
         this->invalidate();
     }
 
-    /// Down is positive: the text moves up by `delta` pixels. Stops at both ends, and lands on a
-    /// whole line — a page step that stops mid-line reads as a printing mistake.
+    /// Down is positive: the text moves up by `delta` pixels, and animates there.
     void scroll(float delta)
     {
         const float limit = std::max(0.0f, this->content - (float)this->getHeight());
-        float next        = std::min(std::max(0.0f, this->offset + delta), limit);
-        if (this->line > 0.0f && next < limit)
-            next = std::min(limit, std::floor(next / this->line) * this->line);
-
-        if (next == this->offset)
-            return;
-        this->offset = next;
-        this->invalidate();
+        this->target      = std::min(std::max(0.0f, this->target + delta), limit);
     }
 
-    /// One keypress: a screenful less a line, so what follows starts with a line already read.
-    float page() { return std::max(40.0f, (float)this->getHeight() - 30.0f); }
+    /// One press: half a screen, so a long description is a few presses rather than twenty.
+    float page() { return std::max(60.0f, (float)this->getHeight() * 0.5f); }
 
     void draw(NVGcontext* vg, int x, int y, unsigned width, unsigned height, brls::Style* style,
         brls::FrameContext* ctx) override
     {
-        if (this->text.empty() || width == 0 || height == 0)
+        if (this->blocks.empty() || width == 0 || height == 0)
             return;
+
+        // The text glides: every frame it closes part of the distance to where it was sent.
+        if (this->offset != this->target)
+        {
+            const float step = (this->target - this->offset) * 0.28f;
+            this->offset += std::fabs(step) < 0.5f ? (this->target - this->offset) : step;
+        }
+
+        this->layoutFor(vg, ctx->fontStash, (float)width);
+
+        // A shorter description than the box, or one that changed under the reader.
+        this->target = std::min(this->target, std::max(0.0f, this->content - (float)height));
+        this->offset = std::min(this->offset, std::max(0.0f, this->content - (float)height));
 
         nvgSave(vg);
         nvgFontFaceId(vg, ctx->fontStash->regular);
-        nvgFontSize(vg, (float)this->fontSize);
-        nvgTextLineHeight(vg, 1.3f);
         nvgTextAlign(vg, NVG_ALIGN_LEFT);
-
-        // Where the first line's baseline goes so the text starts at the top of the box, and how tall
-        // the wrapped text is. Both need the font set first; the bounds call leaves it alone.
-        float ascender = 0.0f, descender = 0.0f, lineHeight = 0.0f;
-        nvgTextMetrics(vg, &ascender, &descender, &lineHeight);
-        this->line = lineHeight * 1.3f; // the advance nvgTextBox uses between lines
-
-        float bounds[4];
-        nvgTextBoxBounds(vg, 0.0f, ascender, (float)width, this->text.c_str(), nullptr, bounds);
-        this->content = bounds[3];
-        // Text can get shorter while the page is up (the placeholder being replaced, a wider window):
-        // an offset from the longer text would leave the box scrolled past the end.
-        this->offset = std::min(this->offset, std::max(0.0f, this->content - (float)height));
-
-        nvgScissor(vg, (float)x, (float)y, (float)width, (float)height);
         nvgFillColor(vg, ctx->theme->textColor);
-        nvgTextBox(
-            vg, (float)x, (float)y + ascender - this->offset, (float)width, this->text.c_str(), nullptr);
+        nvgScissor(vg, (float)x, (float)y, (float)width, (float)height);
+
+        for (const Piece& piece : this->pieces)
+        {
+            const float at = (float)y + piece.y - this->offset;
+            if (at < (float)y - piece.size * 2.0f || at > (float)y + (float)height + piece.size * 2.0f)
+                continue; // off the box: nothing to draw
+
+            nvgFontSize(vg, piece.size);
+            nvgFillColor(vg, piece.heading ? ctx->theme->textColor : ctx->theme->textColor);
+
+            if (piece.italic)
+            {
+                // Italic without an italic face: the same glyphs, sheared about their own baseline.
+                nvgSave(vg);
+                nvgTranslate(vg, (float)x + piece.x, at);
+                nvgSkewX(vg, -0.22f);
+                nvgText(vg, 0.0f, 0.0f, piece.text.c_str(), nullptr);
+                nvgRestore(vg);
+            }
+            else
+            {
+                nvgText(vg, (float)x + piece.x, at, piece.text.c_str(), nullptr);
+                if (piece.bold)
+                    nvgText(vg, (float)x + piece.x + 0.7f, at, piece.text.c_str(), nullptr);
+            }
+        }
+
+        for (const Piece& mark : this->bullets)
+        {
+            nvgFontSize(vg, mark.size);
+            nvgFillColor(vg, ctx->theme->descriptionColor);
+            nvgText(vg, (float)x + mark.x, (float)y + mark.y - this->offset, "\u2022", nullptr);
+        }
+
         nvgRestore(vg);
     }
 
   private:
-    std::string text;
-    unsigned fontSize;
-    float offset  = 0.0f; // how far the text is scrolled up, in pixels
-    float content = 0.0f; // how tall the wrapped text is, measured while drawing
-    float line    = 0.0f; // how tall one line is, measured with it
+    struct Piece
+    {
+        std::string text;
+        float x = 0.0f, y = 0.0f, size = 19.0f;
+        bool bold = false, italic = false, heading = false;
+    };
+
+    static float sizeOf(BlockKind kind)
+    {
+        switch (kind)
+        {
+            case BlockKind::Heading1:
+                return 27.0f;
+            case BlockKind::Heading2:
+                return 23.0f;
+            case BlockKind::Heading3:
+                return 20.0f;
+            default:
+                return 19.0f;
+        }
+    }
+
+    /// Lays the blocks out for a width: one pass, cached, because it does not change between frames.
+    void layoutFor(NVGcontext* vg, brls::FontStash* fonts, float width)
+    {
+        if (this->laidWidth == width && !this->pieces.empty())
+            return;
+
+        this->laidWidth = width;
+        this->pieces.clear();
+        this->bullets.clear();
+
+        nvgFontFaceId(vg, fonts->regular);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT);
+
+        float baseline = 0.0f;
+        const auto measure = [&](const std::string& word, float size, bool bold) {
+            nvgFontSize(vg, size);
+            float bounds[4];
+            nvgTextBounds(vg, 0.0f, 0.0f, word.c_str(), nullptr, bounds);
+            return bounds[2] - bounds[0] + (bold ? 0.7f : 0.0f);
+        };
+        // A space is not a glyph a font has to report: its width is taken from the type size.
+        const auto spaceFor = [](float size) { return size * 0.29f; };
+
+        for (const Block& block : this->blocks)
+        {
+            const bool heading = block.kind == BlockKind::Heading1 || block.kind == BlockKind::Heading2
+                || block.kind == BlockKind::Heading3;
+            const bool bullet  = block.kind == BlockKind::Bullet;
+            const float size   = sizeOf(block.kind);
+            const float indent = bullet ? 30.0f : 0.0f;
+
+            // Room above a heading, so a section reads as a section.
+            if (heading)
+                baseline += size * 0.55f;
+
+            baseline += size; // the first line's baseline
+            float x = indent;
+
+            for (const Span& span : block.spans)
+            {
+                // Words, so the wrap happens between them and not in the middle of one.
+                std::string word;
+                for (size_t i = 0; i <= span.text.size(); i++)
+                {
+                    const bool end = i == span.text.size() || span.text[i] == ' ';
+                    if (!end)
+                    {
+                        word += span.text[i];
+                        continue;
+                    }
+                    if (word.empty())
+                        continue;
+
+                    const float wordWidth = measure(word, size, span.bold);
+                    if (x + wordWidth > width - indent && x > indent)
+                    {
+                        baseline += size * 1.35f;
+                        x = indent;
+                    }
+
+                    Piece piece;
+                    piece.text    = word;
+                    piece.x       = x;
+                    piece.y       = baseline;
+                    piece.size    = size;
+                    piece.bold    = span.bold;
+                    piece.italic  = span.italic;
+                    piece.heading = heading;
+                    this->pieces.push_back(piece);
+
+                    x += wordWidth + spaceFor(size);
+                    word.clear();
+                }
+            }
+
+            if (bullet)
+            {
+                Piece mark;
+                mark.x    = 6.0f;
+                mark.y    = baseline;
+                mark.size = size;
+                this->bullets.push_back(mark);
+            }
+
+            baseline += size * (block.kind == BlockKind::Paragraph ? 1.1f : 0.9f);
+        }
+
+        this->content = baseline;
+    }
+
+    std::string markdown;
+    std::vector<Block> blocks;
+    std::vector<Piece> pieces;
+    std::vector<Piece> bullets;
+    float laidWidth = 0.0f;
+    float content   = 0.0f;
+    float offset    = 0.0f; // where the text is
+    float target    = 0.0f; // where it was sent
 };
 
 /// A round picture: a Modrinth user's avatar, or their name's first letter until it arrives.
@@ -1620,7 +1758,7 @@ class ShotView : public brls::View
                                      : (shot.description.empty() ? shot.title
                                                                  : shot.title + " — " + shot.description))
     {
-        this->setHeight(224);
+        this->setHeight(300);
         pictures::request(this->url);
     }
 
@@ -1632,26 +1770,33 @@ class ShotView : public brls::View
         const float picture = (float)height - 44.0f;
         const int image     = pictures::texture(this->url);
 
-        nvgBeginPath(vg);
-        nvgRect(vg, (float)x, (float)y, (float)width, picture);
         if (image != 0)
         {
-            // Cover the row: the picture keeps its proportions and is cropped, never stretched.
+            // Fit, not fill: the whole picture at its own proportions, however wide or tall it is.
             int imageWidth = 0, imageHeight = 0;
             nvgImageSize(vg, image, &imageWidth, &imageHeight);
             const float scale = imageWidth > 0 && imageHeight > 0
-                ? std::max((float)width / (float)imageWidth, picture / (float)imageHeight)
+                ? std::min((float)width / (float)imageWidth, picture / (float)imageHeight)
                 : 1.0f;
             const float drawWidth  = (float)imageWidth * scale;
             const float drawHeight = (float)imageHeight * scale;
+
+            nvgBeginPath(vg);
+            nvgRect(vg, (float)x + ((float)width - drawWidth) / 2.0f,
+                (float)y + (picture - drawHeight) / 2.0f, drawWidth, drawHeight);
             nvgFillPaint(vg,
                 nvgImagePattern(vg, (float)x + ((float)width - drawWidth) / 2.0f,
                     (float)y + (picture - drawHeight) / 2.0f, drawWidth, drawHeight, 0.0f, image,
                     1.0f));
+            nvgFill(vg);
         }
         else
+        {
+            nvgBeginPath(vg);
+            nvgRect(vg, (float)x, (float)y, (float)width, picture);
             nvgFillColor(vg, nvgRGBA(0, 255, 204, 46));
-        nvgFill(vg);
+            nvgFill(vg);
+        }
 
         if (!this->caption.empty())
         {
@@ -1750,13 +1895,15 @@ class ModDetailPage : public brls::BoxLayout
         // The description is the only thing here longer than the box it sits in: Up and Down page it
         // rather than move a focus that has nowhere to go.
         this->registerAction("Down", brls::Key::DDOWN, [this] {
-            if (this->body)
-                this->body->scroll(this->body->page());
+            if (!this->body)
+                return false; // another tab: the focus moves instead
+            this->body->scroll(this->body->page());
             return true;
         });
         this->registerAction("Up", brls::Key::DUP, [this] {
-            if (this->body)
-                this->body->scroll(-this->body->page());
+            if (!this->body)
+                return false;
+            this->body->scroll(-this->body->page());
             return true;
         });
 
@@ -1776,8 +1923,8 @@ class ModDetailPage : public brls::BoxLayout
                 this->shots = page->shots;
                 if (!error->empty())
                     this->bodyText = *error;
-                else if (!page->body.empty())
-                    this->bodyText = page->body;
+                else if (!page->raw.empty())
+                    this->bodyText = page->raw;
                 else if (!page->shots.empty())
                     this->bodyText = "Modrinth's description for this one is pictures only: see the "
                                      "Gallery tab.";
@@ -1884,11 +2031,19 @@ class ModDetailPage : public brls::BoxLayout
             }
             else
             {
-                this->list->addView(ui::text(this->hit.verdict + "\n" + this->hit.note, true, 17));
+                // A kind this console cannot run still gets a button: pressing it says why, which is
+                // what the player wants to know. Plain, like Uninstall.
+                auto* button = new brls::Button(brls::ButtonStyle::REGULAR);
+                button->setLabel("Unsupported");
+                button->setHeight(70);
+                button->getClickEvent()->subscribe([this](brls::View*) {
+                    ui::alert(this->hit.title + "\n\n" + this->hit.note);
+                });
+                this->list->addView(button);
             }
 
-            this->body = new TextView(this->bodyText.empty() ? "Reading Modrinth's description…"
-                                                             : this->bodyText, 19);
+            this->body = new RichText(this->bodyText.empty() ? "Reading Modrinth's description…"
+                                                             : this->bodyText);
             // The list gives a child its own height, and text has none of its own: as tall as what is
             // left of the screen under the tabs and the button.
             const int room = (int)brls::Application::contentHeight - 200;
@@ -2027,7 +2182,7 @@ class ModDetailPage : public brls::BoxLayout
     unsigned tab      = 0;
     ContentTabs* bar  = nullptr;
     brls::List* list  = nullptr;
-    TextView* body    = nullptr;
+    RichText* body    = nullptr;
     Avatar* avatar    = nullptr;
     std::string bodyText;
     std::vector<Shot> shots;
@@ -2049,13 +2204,26 @@ class BrowsePage : public brls::List
         , world(std::move(world))
     {
         this->setMargins(24, 24, 24, 24);
+        this->status = "The most downloaded right now: pick one, or search.";
         this->rebuild();
+
+        // Before anything is typed, Modrinth's top results for this kind: a list to look at instead of
+        // an empty page.
+        this->search("");
     }
 
     ~BrowsePage() override
     {
         this->alive->flag = false;
         release(this->retired);
+    }
+
+    /// Coming back from a result's own page: the list is still here, so put the focus back on a row
+    /// rather than leaving it wherever the pop put it.
+    void willAppear(bool resetState = false) override
+    {
+        brls::List::willAppear(resetState);
+        this->focusRow(this->firstResult ? this->firstResult : this->searchRow);
     }
 
     void search(const std::string& words);

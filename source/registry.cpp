@@ -525,7 +525,8 @@ Project project(const std::string& id, std::string& error)
     page.title      = field(value, "title");
     page.iconUrl    = field(value, "icon_url");
     page.categories = listField(value, "categories");
-    page.body       = plainText(field(value, "body"));
+    page.raw        = field(value, "body");
+    page.body       = plainText(page.raw);
 
     if (value.contains("gallery") && value["gallery"].is_array())
     {

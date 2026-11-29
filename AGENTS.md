@@ -33,6 +33,7 @@ Non-goals: a Java runtime (there is none), running as an applet (too little memo
 | `source/registry.cpp` | Modrinth: `search()`, `project()`, `install()` with SHA-512, `plainText()` (Markdown+HTML → prose), `worlds()` |
 | `source/content.cpp` | What is installed: the folder each kind lives in, the files in them, and `content.json` — the record of what came from where, so a list shows a project's name and picture instead of a file name |
 | `source/pictures.cpp` | Pictures from the internet (project icons): download on the worker, WebP → pixels, texture on the render thread, cached on the SD card |
+| `source/markdown.cpp` | Modrinth writes descriptions in Markdown: this is the little of it a console draws — headings, paragraphs, bullets, bold and italic, with HTML tags and pictures taken out |
 | `source/icons.cpp` | Which picture an installed file wears: a resource pack's own `pack.png` out of its zip, else the project Modrinth knows from the file's SHA-512 (looked up in one batch, then remembered in `content.json`) |
 | `source/pages.cpp` | Every screen: Play, Instances, Mods (four sub-tabs of installed content, L/R, and `BrowsePage`), `ModDetailPage`, Settings, SignIn, and the custom rows (`Row`, `ContentTabs`, `InstanceRow`, `ChooserPage`, `IconView`, `TextView`) |
 | `source/frame.cpp` | The window frame and its header (account head, name, playtime) |

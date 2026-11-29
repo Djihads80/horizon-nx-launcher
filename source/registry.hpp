@@ -56,6 +56,8 @@ struct Shot
 struct Project
 {
     std::string title, body, iconUrl, categories;
+    /// The description as Modrinth writes it, still Markdown: the page formats it itself.
+    std::string raw;
     std::vector<Shot> shots;
 };
 
