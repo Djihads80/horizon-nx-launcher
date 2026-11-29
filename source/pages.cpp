@@ -1108,8 +1108,11 @@ class ContentTabs : public brls::View
 /// Asks, then installs on the worker and remembers what the file came from, so the installed list can
 /// show the project's name and picture instead of a file name. `done` runs on the UI thread with the
 /// error, "" when it worked.
+/// `done` runs on the UI thread with the error ("" when it worked) and the name of the file that
+/// landed, so the page that asked can say so without reading the folder back.
 void installHit(Kind kind, const std::string& instanceId, const std::string& world, const Hit& hit,
-    AlivePtr alive, std::function<void(std::string)> done, const Version* version = nullptr)
+    AlivePtr alive, std::function<void(std::string, std::string)> done,
+    const Version* version = nullptr)
 {
     if (!hit.installable || !canInstall(kind))
     {
@@ -1126,21 +1129,21 @@ void installHit(Kind kind, const std::string& instanceId, const std::string& wor
     }
 
     auto error = std::make_shared<std::string>();
+    auto file  = std::make_shared<std::string>();
 
     const Version chosen = version ? *version : Version();
     const bool one       = version != nullptr;
 
     ui::confirm("Install \"" + hit.title + "\" into\n" + folder + "?",
-        [hit, kind, instanceId, world, folder, alive, done, error, chosen, one] {
+        [hit, kind, instanceId, world, folder, alive, done, error, file, chosen, one] {
             Worker::get().post(
-                [hit, kind, instanceId, world, folder, error, chosen, one] {
-                    std::string file;
-                    const bool ok = one ? launcher::installFile(chosen, folder, file, *error)
-                                        : launcher::install(hit, folder, file, *error);
+                [hit, kind, instanceId, world, folder, error, file, chosen, one] {
+                    const bool ok = one ? launcher::installFile(chosen, folder, *file, *error)
+                                        : launcher::install(hit, folder, *file, *error);
                     if (ok)
-                        content::remember(kind, instanceId, world, file, hit);
+                        content::remember(kind, instanceId, world, *file, hit);
                 },
-                [hit, alive, done, error] {
+                [hit, alive, done, error, file] {
                     if (!alive->ok())
                         return;
 
@@ -1150,7 +1153,7 @@ void installHit(Kind kind, const std::string& instanceId, const std::string& wor
                         brls::Application::notify(hit.title + ": " + *error);
 
                     if (done)
-                        done(*error);
+                        done(*error, *file);
                 });
         },
         "Install");
@@ -1301,6 +1304,8 @@ void ModsPage::rebuild()
         instance ? content::installed(kind, id, this->world) : std::vector<content::Item>();
     const std::vector<content::Item>& items = this->items;
     this->rows.clear();
+
+    log("page: mods, %s: %zu installed", tabLabel(kind), items.size());
 
     if (worldMissing)
         this->list->addView(ui::text("Play a world once, then come back: a data pack goes into one.",
@@ -2010,7 +2015,9 @@ class ModDetailPage : public brls::BoxLayout
         {
             Instance* instance = Config::get().current();
             content::Item item;
-            const bool there = instance && this->installed(item);
+            // What this page installed itself is the truth even if the folder read says otherwise.
+            const bool there = !this->installedFile.empty()
+                || (instance && this->installed(item));
 
             // A console cannot run every kind, so a kind it cannot run has no button at all.
             if (there)
@@ -2078,6 +2085,10 @@ class ModDetailPage : public brls::BoxLayout
             return;
         }
 
+        if (this->published.size() >= 40)
+            this->list->addView(ui::text("The newest 40. Every older release is on modrinth.com.",
+                true, 16));
+
         for (size_t i = 0; i < this->published.size(); i++)
         {
             const Version& version = this->published[i];
@@ -2125,9 +2136,12 @@ class ModDetailPage : public brls::BoxLayout
 
         // The same path the browse list takes: ask, install on the worker, and let the installed list
         // remember what this file was.
-        installHit(this->kind, instance->id, this->world, this->hit, this->alive, [this](std::string) {
-            this->showTab(); // the button is now Uninstall
-        });
+        installHit(this->kind, instance->id, this->world, this->hit, this->alive,
+            [this](std::string error, std::string file) {
+                if (error.empty())
+                    this->installedFile = file;
+                this->showTab(); // the button is now Uninstall
+            });
     }
 
     void installVersion(size_t index)
@@ -2141,7 +2155,12 @@ class ModDetailPage : public brls::BoxLayout
 
         const Version version = this->published[index];
         installHit(this->kind, instance->id, this->world, this->hit, this->alive,
-            [this](std::string) { this->showTab(); }, &version);
+            [this](std::string error, std::string file) {
+                if (error.empty())
+                    this->installedFile = file;
+                this->showTab();
+            },
+            &version);
     }
 
     void uninstall()
@@ -2188,6 +2207,7 @@ class ModDetailPage : public brls::BoxLayout
     std::vector<Shot> shots;
     std::vector<Version> published;
     std::string versionsStatus;
+    std::string installedFile; // set when this page installed something
     std::vector<brls::View*> retired;
     AlivePtr alive = std::make_shared<Alive>();
 };
@@ -2779,6 +2799,27 @@ void openScreenForTest(const std::string& name)
         hit.iconUrl     = "https://cdn.modrinth.com/data/r4GILswZ/9ff7d3c66d6a263c158c2ef034b0361fdfbf354b.png";
 
         ModDetailPage* page = new ModDetailPage(hit, Kind::ResourcePack, "");
+        brls::Application::pushView(page);
+        if (const char* tab = std::getenv("HORIZON_TAB"))
+            page->tabForTest((unsigned)std::atoi(tab));
+        bindBack(page);
+        return;
+    }
+
+    if (name == "fabric")
+    {
+        // The project with more than a thousand releases, to see that the list stays small.
+        Hit hit;
+        hit.id          = "P7dR8mSH";
+        hit.title       = "Fabric API";
+        hit.description = "Lightweight and modular API providing common hooks and intercompatibility "
+                          "measures to mods.";
+        hit.categories  = "Library";
+        hit.author      = "modmuss50";
+        hit.verdict     = "Doesn't run";
+        hit.note        = "This is a Java mod: Horizon has no Java runtime.";
+
+        ModDetailPage* page = new ModDetailPage(hit, Kind::Mod, "");
         brls::Application::pushView(page);
         if (const char* tab = std::getenv("HORIZON_TAB"))
             page->tabForTest((unsigned)std::atoi(tab));

@@ -109,8 +109,12 @@ std::vector<Item> installed(Kind kind, const std::string& instanceId, const std:
         const std::string full = where + "/" + name;
         Item item;
         item.file = name;
-        if (isDir(full) || !fileSize(full, item.bytes))
+        // A file whose size cannot be read is still a file: listing it is what matters, and the size
+        // is only what a row shows on the right.
+        if (isDir(full))
             continue;
+        if (!fileSize(full, item.bytes))
+            item.bytes = 0;
 
         if (records)
         {
@@ -130,6 +134,7 @@ std::vector<Item> installed(Kind kind, const std::string& instanceId, const std:
         items.push_back(item);
     }
 
+    log("content: %s holds %zu file(s)", where.c_str(), items.size());
     return items;
 }
 
@@ -142,7 +147,7 @@ bool find(Kind kind, const std::string& instanceId, const std::string& world,
 
     item.file = file;
     if (!fileSize(where + "/" + file, item.bytes))
-        return false;
+        item.bytes = 0;
 
     const json store    = load();
     const json* records = recordsAt(store, kind, instanceId, world);
@@ -167,7 +172,10 @@ bool fromProject(Kind kind, const std::string& instanceId, const std::string& wo
     if (project.empty())
         return false;
 
-    for (const Item& candidate : installed(kind, instanceId, world))
+    const std::vector<Item> there = installed(kind, instanceId, world);
+    log("content: is %s in %zu file(s)?", project.c_str(), there.size());
+
+    for (const Item& candidate : there)
     {
         Item found;
         if (!find(kind, instanceId, world, candidate.file, found))

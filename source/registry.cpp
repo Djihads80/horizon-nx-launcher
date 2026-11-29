@@ -244,8 +244,16 @@ std::vector<Version> versions(const std::string& projectId, std::string& error)
         return list;
     }
 
+    // Fabric API lists more than a thousand: a console screen shows the newest few, and building a
+    // thousand of anything is what made this tab freeze. The API answers newest first, so stopping
+    // early keeps the newest.
+    constexpr size_t limit = 40;
+
     for (const json& item : value)
     {
+        if (list.size() >= limit)
+            break;
+
         Version version;
         version.name    = field(item, "name");
         version.number  = field(item, "version_number");
