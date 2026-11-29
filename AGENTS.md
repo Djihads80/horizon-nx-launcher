@@ -31,8 +31,9 @@ Non-goals: a Java runtime (there is none), running as an applet (too little memo
 | `source/config.cpp` | `launcher.json`: instances, accounts, settings, playtime, importing the desktop launcher's `accounts.json` |
 | `source/auth.cpp` | Device code flow: `/devicecode`, token poll, XBL, XSTS, `/launcher/login`, entitlements, profile, `account.json`, the session the header shows |
 | `source/registry.cpp` | Modrinth: `search()`, `project()`, `install()` with SHA-512, `plainText()` (Markdown+HTML → prose), `worlds()` |
+| `source/content.cpp` | What is installed: the folder each kind lives in, the files in them, and `content.json` — the record of what came from where, so a list shows a project's name and picture instead of a file name |
 | `source/pictures.cpp` | Pictures from the internet (project icons): download on the worker, WebP → pixels, texture on the render thread, cached on the SD card |
-| `source/pages.cpp` | Every screen: Play, Instances, Mods, `ModDetailPage`, Settings, SignIn, and the custom rows (`Row`, `InstanceRow`, `ChooserPage`, `IconView`) |
+| `source/pages.cpp` | Every screen: Play, Instances, Mods (four sub-tabs of installed content, L/R, and `BrowsePage`), `ModDetailPage`, Settings, SignIn, and the custom rows (`Row`, `ContentTabs`, `InstanceRow`, `ChooserPage`, `IconView`, `TextView`) |
 | `source/frame.cpp` | The window frame and its header (account head, name, playtime) |
 | `source/ui.cpp` | Dialogs, list rows, keyboard, theme, skin cache, `initStyle()` |
 | `source/game.cpp` | The game itself: latest release, download, SHA-256 check |
@@ -44,6 +45,7 @@ Non-goals: a Java runtime (there is none), running as an applet (too little memo
 | `tests/logic_test.cpp` | Host tests for instance/launch/account/playtime logic |
 
 SD layout (all under `sdmc:/switch/horizon/`): `horizon.nro` the game, `launcher.json` settings,
+`content.json` what each installed file came from,
 `account.json` the game's account, `accounts/<uuid>.json` the launcher's list, `instances/<id>/home/`
 one instance's game folder, `launcher-log.txt` the log, `cache/pictures/` the icons fetched from
 Modrinth.

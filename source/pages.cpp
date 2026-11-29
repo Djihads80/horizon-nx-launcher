@@ -1,5 +1,7 @@
 #include "pages.hpp"
 
+#include "content.hpp"
+
 #include "pictures.hpp"
 
 #include "config.hpp"
@@ -189,27 +191,35 @@ class Gate
 class Row : public brls::View
 {
   public:
+    /// `iconSide` and `letter`: a bigger picture than the pickers want (an installed pack's own), and
+    /// what to draw in the tile when there is none — "+" for the row that adds one.
     Row(std::string file, std::string title, std::string detail, std::string value,
-        std::function<void()> onClick, std::shared_ptr<Gate> gate = nullptr)
+        std::function<void()> onClick, std::shared_ptr<Gate> gate = nullptr, unsigned iconSide = 0,
+        std::string letter = "")
         : gate(gate)
         , iconFile(std::move(file))
         , title(std::move(title))
         , detail(std::move(detail))
         , value(std::move(value))
         , onClick(std::move(onClick))
+        , iconSide(iconSide)
+        , letter(std::move(letter))
     {
         this->setHeight(this->detail.empty() ? 56 : 96);
-        this->registerAction("OK", brls::Key::A, [this] {
-            if (this->gate)
-            {
-                if (!this->gate->ready())
-                    return true; // still opening, or already chosen: one press, one choice
-                this->gate->use();
-            }
-            if (this->onClick)
-                this->onClick();
-            return true;
-        });
+        // A row that does nothing when picked has no OK hint: an installed pack's row is there to show
+        // what is installed, and X removes it.
+        if (this->onClick)
+            this->registerAction("OK", brls::Key::A, [this] {
+                if (this->gate)
+                {
+                    if (!this->gate->ready())
+                        return true; // still opening, or already chosen: one press, one choice
+                    this->gate->use();
+                }
+                if (this->onClick)
+                    this->onClick();
+                return true;
+            });
     }
 
     View* getDefaultFocus() override { return this; }
@@ -237,16 +247,18 @@ class Row : public brls::View
         brls::FrameContext* ctx) override
     {
         // A row with one line of text needs less room: 56 with the picture inside it.
-        const int iconSize = this->detail.empty() ? 40 : 56;
+        const int iconSize = this->iconSide ? (int)this->iconSide : (this->detail.empty() ? 40 : 56);
         const int iconX    = x + 16;
         // Exactly centred in the row, whatever the row's height is.
         const int iconY = y + ((int)height - iconSize) / 2;
 
         const int image = this->iconFile.empty() ? pictures::texture(this->remote)
                                                  : picture(vg, this->iconFile);
+        // The "+" of Browse Content has neither a picture nor an address, and still wants a tile.
+        const bool tile = !this->letter.empty() || !this->remote.empty();
         nvgBeginPath(vg);
         nvgRect(vg, (float)iconX, (float)iconY, (float)iconSize, (float)iconSize);
-        if (this->iconFile.empty() && this->remote.empty())
+        if (this->iconFile.empty() && !tile)
             nvgFillColor(vg, nvgRGBA(0, 0, 0, 0));
         else if (image != 0)
             nvgFillPaint(vg,
@@ -256,14 +268,15 @@ class Row : public brls::View
             nvgFillColor(vg, nvgRGBA(0, 255, 204, 46));
         nvgFill(vg);
 
-        if (image == 0 && !this->remote.empty())
+        if (image == 0 && tile)
         {
             // A letter where the picture will be, so the row still reads as the same project.
             nvgFontFaceId(vg, ctx->fontStash->regular);
             nvgFontSize(vg, (float)iconSize * 0.5f);
             nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
             nvgFillColor(vg, nvgRGBA(0, 255, 204, 150));
-            const std::string letter = this->title.empty() ? "?" : this->title.substr(0, 1);
+            const std::string letter = !this->letter.empty() ? this->letter
+                : (this->title.empty() ? "?" : this->title.substr(0, 1));
             nvgText(vg, (float)(iconX + iconSize / 2), (float)(iconY + iconSize / 2), letter.c_str(),
                 nullptr);
         }
@@ -300,6 +313,8 @@ class Row : public brls::View
     std::shared_ptr<Gate> gate;
     std::string iconFile, remote, title, detail, value;
     std::function<void()> onClick;
+    unsigned iconSide = 0;
+    std::string letter;
 };
 
 /// A picture an instance can wear: none, one of the launcher's, or one from the SD card.
@@ -962,235 +977,329 @@ void InstancesPage::remove(const std::string& instanceId)
 
 // ----- Mods ----------------------------------------------------------------------------------
 
-ModsPage::ModsPage()
+/// The words on a sub-tab, which are not the same as the prose's: the game's screens say "Resource
+/// Packs" in a heading and "resource packs" in a sentence.
+const char* tabLabel(Kind kind)
 {
-    this->setMargins(24, 24, 24, 24);
-    this->rebuild();
+    switch (kind)
+    {
+        case Kind::Mod:
+            return "Mods";
+        case Kind::ResourcePack:
+            return "Resource Packs";
+        case Kind::ShaderPack:
+            return "Shader Packs";
+        case Kind::DataPack:
+            return "Data Packs";
+        default:
+            return "";
+    }
 }
 
-ModsPage::~ModsPage()
+/// The sub-tabs across the top of the Mods tab: four words on one line, the one in use filled in.
+/// Drawn here rather than as list rows because a row is a whole line, and these are a tab bar.
+class ContentTabs : public brls::View
 {
-    this->alive->flag = false;
-    release(this->retired);
-}
+  public:
+    ContentTabs(const std::vector<std::string>& labels, unsigned active)
+        : labels(labels)
+        , active(active)
+    {
+        this->setHeight(56);
+    }
 
-void ModsPage::rebuild()
-{
-    const bool hadFocus = holdsFocus(this);
-    log("page: mods");
-    retire(this, this->retired);
-    auto& config = Config::get();
-    Instance* instance = config.current();
+    void setActive(unsigned index)
+    {
+        if (index == this->active)
+            return;
+        this->active = index;
+        this->invalidate(true);
+    }
 
-    this->addView(new brls::Header("Mods"));
-    this->addView(ui::text(
-        "Horizon NX runs resource packs and data packs. Java mods, modpacks and Iris shaders need "
-        "Horizon's own format, so each result says whether it runs before you install it.",
-        true, 18));
+    void draw(NVGcontext* vg, int x, int y, unsigned width, unsigned height, brls::Style* style,
+        brls::FrameContext* ctx) override
+    {
+        if (this->labels.empty() || width == 0)
+            return;
 
-    // The kind.
+        const float gap   = 10.0f;
+        const float pill  = ((float)width - gap * (float)(this->labels.size() + 1)) /
+            (float)this->labels.size();
+        const float pillY = (float)y + 6.0f;
+        const float pillH = (float)height - 12.0f;
+
+        nvgFontFaceId(vg, ctx->fontStash->regular);
+        nvgFontSize(vg, 21.0f);
+        nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+
+        for (size_t i = 0; i < this->labels.size(); i++)
+        {
+            const float left = (float)x + gap + (float)i * (pill + gap);
+
+            if (i == this->active)
+            {
+                nvgBeginPath(vg);
+                nvgRoundedRect(vg, left, pillY, pill, pillH, pillH / 2.0f);
+                nvgFillColor(vg, ctx->theme->highlightBackgroundColor);
+                nvgFill(vg);
+            }
+
+            nvgFillColor(
+                vg, i == this->active ? ctx->theme->textColor : ctx->theme->descriptionColor);
+            nvgText(vg, left + pill / 2.0f, pillY + pillH / 2.0f, this->labels[i].c_str(), nullptr);
+        }
+    }
+
+  private:
     std::vector<std::string> labels;
-    const std::vector<Kind>& kinds = allKinds();
-    unsigned selected = 0;
-    for (size_t i = 0; i < kinds.size(); i++)
-    {
-        labels.push_back(kindLabel(kinds[i]));
-        if (kinds[i] == kind)
-            selected = (unsigned)i;
-    }
+    unsigned active = 0;
+};
 
-    this->addView(ui::item("Browse", std::string(kindLabel(kind)) +
-                                         " — from Modrinth, the source the desktop launcher uses.",
-        [this, labels, selected] {
-            pushTextChooser("Browse", "What to look for on Modrinth.", labels, selected,
-                [this](unsigned index) {
-                    this->kind = allKinds()[index];
-                    this->results.clear();
-                    this->status = "Pick a kind, then Search.";
-                    this->rebuild();
-                });
-        },
-        "Change"));
-
-    // Data packs go into one of the instance's worlds.
-    if (instance && kind == Kind::DataPack)
-    {
-        const std::vector<std::string> names = worlds(gameDirOf(instance->id));
-        if (names.empty())
-            this->addView(ui::text("Play a world once, then come back: a data pack goes into one."));
-        else
-        {
-            if (std::find(names.begin(), names.end(), world) == names.end())
-                world = names.front();
-
-            unsigned at = 0;
-            for (size_t i = 0; i < names.size(); i++)
-                if (names[i] == world)
-                    at = (unsigned)i;
-
-            this->addView(ui::item("World", "The data pack goes into " + world + ".",
-                [this, names, at] {
-                    pushTextChooser("World", "Which world the data pack goes into.", names, at,
-                        [this, names](unsigned index) {
-                            this->world = names[index];
-                            this->rebuild();
-                        });
-                },
-                "Change"));
-        }
-    }
-
-    this->addView(ui::item("Search…", this->status, [this] { this->askSearch(); }));
-
-    if (!results.empty())
-    {
-        this->addView(new brls::Header("Results"));
-        for (size_t i = 0; i < results.size(); i++)
-        {
-            const Hit& hit = results[i];
-
-            // The project's own picture, then what it is and whether a console can run it.
-            // A row holds one line of each: the description cut to fit, then the categories.
-            std::string detail = ellipsis(hit.description, 68);
-            if (!hit.categories.empty())
-                detail += " · " + ellipsis(hit.categories, 32);
-
-            auto* row = new Row("", hit.title, detail, hit.verdict, [this, i] { this->openDetail(i); });
-            row->setRemote(hit.iconUrl);
-            this->addView(row);
-        }
-    }
-
-    this->addView(ui::text("Downloads are checked against Modrinth's SHA-512 before they are "
-                           "installed.",
-        true, 16));
-
-    if (hadFocus)
-        this->focusFirst();
-}
-
-void ModsPage::askSearch()
+/// Asks, then installs on the worker and remembers what the file came from, so the installed list can
+/// show the project's name and picture instead of a file name. `done` runs on the UI thread with the
+/// error, "" when it worked.
+void installHit(Kind kind, const std::string& instanceId, const std::string& world, const Hit& hit,
+    AlivePtr alive, std::function<void(std::string)> done)
 {
-    ui::ask("Search " + std::string(kindLabel(this->kind)), "Words to look for", "", 64,
-        [this](std::string words) {
-            if (!trim(words).empty())
-                this->runSearch(trim(words));
-        });
-}
-
-#ifdef HORIZON_DESKTOP
-void ModsPage::searchForTest(const std::string& words) { this->runSearch(words); }
-#endif
-
-void ModsPage::focusFirst() { brls::Application::giveFocus(this); }
-
-void ModsPage::runSearch(const std::string& words)
-{
-    const Kind searchKind = this->kind;
-    this->status      = "Searching Modrinth…";
-    this->results.clear();
-    log("mods: searching Modrinth for \"%s\"", words.c_str());
-    this->rebuild();
-
-    AlivePtr alive           = this->alive;
-    auto found               = std::make_shared<std::vector<Hit>>();
-    auto error               = std::make_shared<std::string>();
-
-    Worker::get().post(
-        [searchKind, words, found, error] { *found = search(searchKind, words, *error); },
-        [this, alive, found, error, words] {
-            if (!alive->ok())
-                return;
-
-            this->results = std::move(*found);
-            this->status  = error->empty() ? std::to_string(this->results.size()) + " results"
-                                           : *error;
-            log("mods: \"%s\" gave %zu result(s)%s%s", words.c_str(), this->results.size(),
-                error->empty() ? "" : ", ", error->c_str());
-            this->rebuild();
-        });
-}
-
-void ModsPage::install(size_t index)
-{
-    if (index >= this->results.size())
-        return;
-
-    const Hit hit = this->results[index];
-    if (!hit.installable)
+    if (!hit.installable || !canInstall(kind))
     {
         ui::alert(hit.title + "\n\n" + hit.note);
         return;
     }
 
-    auto& config = Config::get();
-    Instance* instance = config.current();
-    if (!instance)
-        return;
-
-    std::string folder;
-    if (kind == Kind::ResourcePack)
-        folder = gameDirOf(instance->id) + "/resourcepacks";
-    else if (kind == Kind::DataPack)
+    const std::string folder = content::folder(kind, instanceId, world);
+    if (folder.empty())
     {
-        if (this->world.empty())
-        {
-            ui::alert("Pick a world first: a data pack goes into one.");
-            return;
-        }
-        folder = gameDirOf(instance->id) + "/saves/" + this->world + "/datapacks";
-    }
-    else
-    {
-        ui::alert("This kind can't be installed on the console.");
+        ui::alert(kind == Kind::DataPack ? "Pick a world first: a data pack goes into one."
+                                         : "This kind can't be installed on the console.");
         return;
     }
 
-    ui::confirm("Install \"" + hit.title + "\" into\n" + folder + "?", [this, hit, folder] {
-        AlivePtr alive = this->alive;
-        this->status = "Installing " + hit.title + "…";
-        this->rebuild();
+    auto error = std::make_shared<std::string>();
 
-        Worker::get().post(
-            [hit, folder] {
-                std::string error;
-                if (!launcher::install(hit, folder, error))
-                    log("mods: %s: %s", hit.title.c_str(), error.c_str());
-            },
-            [this, alive, hit] {
-                if (!alive->ok())
-                    return;
-                this->status = "Installed " + hit.title + ".";
-                this->rebuild();
-                brls::Application::notify("Installed " + hit.title);
-            });
-    },
+    ui::confirm("Install \"" + hit.title + "\" into\n" + folder + "?",
+        [hit, kind, instanceId, world, folder, alive, done, error] {
+            Worker::get().post(
+                [hit, kind, instanceId, world, folder, error] {
+                    std::string file;
+                    if (launcher::install(hit, folder, file, *error))
+                        content::remember(kind, instanceId, world, file, hit);
+                },
+                [hit, alive, done, error] {
+                    if (!alive->ok())
+                        return;
+
+                    if (error->empty())
+                        brls::Application::notify("Installed " + hit.title);
+                    else
+                        brls::Application::notify(hit.title + ": " + *error);
+
+                    if (done)
+                        done(*error);
+                });
+        },
         "Install");
 }
 
-// ----- One project, up close ------------------------------------------------------------------
-
-/// Where content of one kind goes inside an instance's game folder; "" when a console can't install
-/// it, with the reason in `why`.
-std::string targetFolder(Kind kind, const std::string& instanceId, const std::string& world,
-    std::string& why)
+ModsPage::ModsPage()
+    : brls::BoxLayout(brls::BoxLayoutOrientation::VERTICAL)
 {
-    if (kind == Kind::ResourcePack)
-        return gameDirOf(instanceId) + "/resourcepacks";
+    this->setMargins(24, 24, 24, 24);
 
+    std::vector<std::string> labels;
+    for (Kind kind : contentKinds())
+        labels.push_back(tabLabel(kind));
+
+    this->bar = new ContentTabs(labels, this->active);
+    this->addView(this->bar);
+
+    this->list = new brls::List();
+    this->list->setMargins(12, 0, 24, 0);
+    this->addView(this->list, true);
+
+    // L and R move between the sub-tabs. Nothing else in the launcher wants those two buttons: the
+    // tabs down the side are switched by walking onto them.
+    this->registerAction("Previous", brls::Key::L, [this] {
+        this->step(-1);
+        return true;
+    });
+    this->registerAction("Next", brls::Key::R, [this] {
+        this->step(+1);
+        return true;
+    });
+
+    this->rebuild();
+}
+
+ModsPage::~ModsPage()
+{
+    release(this->retired);
+}
+
+Kind ModsPage::kind() const { return contentKinds()[std::min(this->active, (unsigned)contentKinds().size() - 1)]; }
+
+void ModsPage::willAppear(bool resetState)
+{
+    brls::BoxLayout::willAppear(resetState);
+
+    // Browse Content installs into the folder this page lists, and a pop restores whatever had the
+    // focus before the push — a row this rebuild replaces. Boring as it is, a page that has just
+    // appeared starts again at the top of its list.
+    this->rebuild();
+    this->focusFirst();
+}
+
+void ModsPage::step(int direction)
+{
+    const int count = (int)contentKinds().size();
+    const int next  = ((int)this->active + direction + count) % count;
+
+    this->active = (unsigned)next;
+    this->world.clear(); // a world is only a data pack's business
+
+    if (ContentTabs* bar = dynamic_cast<ContentTabs*>(this->bar))
+        bar->setActive(this->active);
+
+    this->rebuild();
+    this->focusFirst();
+}
+
+void ModsPage::focusFirst()
+{
+    // The list's own default focus is its content view, which draws a highlight around the whole
+    // list: ask that for its first row instead.
+    brls::View* focus = this->list ? this->list->getDefaultFocus() : nullptr;
+    if (focus)
+        focus = focus->getDefaultFocus();
+    brls::Application::giveFocus(focus ? focus : this->list);
+}
+
+#ifdef HORIZON_DESKTOP
+void ModsPage::tabForTest(unsigned index)
+{
+    this->active = std::min(index, (unsigned)contentKinds().size() - 1);
+    if (ContentTabs* bar = dynamic_cast<ContentTabs*>(this->bar))
+        bar->setActive(this->active);
+    this->rebuild();
+    this->focusFirst();
+}
+#endif
+
+void ModsPage::rebuild()
+{
+    log("page: mods, %s", tabLabel(this->kind()));
+    retire(this->list, this->retired);
+
+    Instance* instance   = Config::get().current();
+    const std::string id = instance ? instance->id : "";
+    const Kind kind      = this->kind();
+
+    // Data packs go into one of the instance's worlds, so that tab picks one before it lists or
+    // installs anything — the row above Browse Content, which installs into the world it names.
+    bool worldMissing = false;
     if (kind == Kind::DataPack)
     {
-        if (world.empty())
+        const std::vector<std::string> names = instance ? worlds(gameDirOf(id))
+                                                        : std::vector<std::string>();
+        if (names.empty())
+            worldMissing = true;
+        else
         {
-            why = "Pick a world first: a data pack goes into one.";
-            return "";
+            if (std::find(names.begin(), names.end(), this->world) == names.end())
+                this->world = names.front();
+
+            this->list->addView(ui::item("World", "Data packs go into " + this->world + ".",
+                [this, names] { this->pickWorld(names); }, this->world));
         }
-        return gameDirOf(instanceId) + "/saves/" + world + "/datapacks";
     }
 
-    why = "This kind can't be installed on the console.";
-    return "";
+    // Browse Content: on a tab with nothing installed it is the only useful row, so it sits first —
+    // under the world on the tab where the world decides where it installs.
+    std::string browseNote = "Search Modrinth for " + std::string(kindLabel(kind)) + " and add one.";
+    if (kind == Kind::DataPack && !this->world.empty())
+        browseNote = "Search Modrinth for data packs; they go into " + this->world + ".";
+
+    this->list->addView(new Row("", "Browse Content", browseNote, "",
+        [this] { this->openBrowse(); }, nullptr, 56, "+"));
+
+    this->list->addView(new brls::Header("Installed"));
+
+    const std::vector<content::Item> items =
+        instance ? content::installed(kind, id, this->world) : std::vector<content::Item>();
+
+    if (worldMissing)
+        this->list->addView(ui::text("Play a world once, then come back: a data pack goes into one.",
+            true, 17));
+    else if (items.empty())
+        this->list->addView(
+            ui::text("Nothing installed yet. Browse Content adds the first one.", true, 17));
+
+    for (const content::Item& item : items)
+    {
+        // A picture when the launcher knows the project, its first letter when it doesn't; the file
+        // name under it, because two versions of one pack look the same otherwise.
+        auto* row = new Row("", item.title, ellipsis(item.file, 52),
+            item.bytes != 0 ? humanSize(item.bytes) : "", nullptr, nullptr, 64,
+            item.title.empty() ? "?" : item.title.substr(0, 1));
+        if (!item.icon.empty())
+            row->setRemote(item.icon);
+
+        const std::string title = item.title;
+        const std::string file  = item.file;
+        row->registerAction("Remove", brls::Key::X, [this, file, title] {
+            this->remove(file, title);
+            return true;
+        });
+
+        this->list->addView(row);
+    }
 }
+
+void ModsPage::pickWorld(const std::vector<std::string>& names)
+{
+    unsigned at = 0;
+    for (size_t i = 0; i < names.size(); i++)
+        if (names[i] == this->world)
+            at = (unsigned)i;
+
+    pushTextChooser("World", "Which world the data packs go into.", names, at,
+        [this, names](unsigned index) {
+            this->world = names[index];
+            this->rebuild();
+            this->focusFirst();
+        });
+}
+
+void ModsPage::remove(const std::string& file, const std::string& title)
+{
+    Instance* instance = Config::get().current();
+    if (!instance)
+        return;
+
+    const Kind kind          = this->kind();
+    const std::string id     = instance->id;
+    const std::string world  = this->world;
+    const std::string folder = content::folder(kind, id, world);
+    if (folder.empty())
+        return;
+
+    ui::confirm("Remove \"" + title + "\"?\n\n" + file + " leaves " + folder + ".",
+        [this, kind, id, world, file, folder] {
+            if (!removeTree(folder + "/" + file))
+            {
+                ui::alert("Could not remove " + file + ".");
+                return;
+            }
+
+            content::forget(kind, id, world, file);
+            brls::Application::notify("Removed");
+            this->rebuild();
+            this->focusFirst();
+        },
+        "Remove");
+}
+
+// ----- One project, up close ------------------------------------------------------------------
 
 /// A project's picture, with a letter on a tile until it arrives — or when it has none.
 class IconView : public brls::View
@@ -1397,36 +1506,13 @@ class ModDetailPage : public brls::BoxLayout
   private:
     void install()
     {
-        auto& config       = Config::get();
-        Instance* instance = config.current();
+        Instance* instance = Config::get().current();
         if (!instance)
             return;
 
-        std::string why;
-        const std::string folder = targetFolder(this->kind, instance->id, this->world, why);
-        if (folder.empty())
-        {
-            ui::alert(why);
-            return;
-        }
-
-        const Hit hit = this->hit;
-        AlivePtr alive = this->alive;
-
-        ui::confirm("Install \"" + hit.title + "\" into\n" + folder + "?", [hit, folder, alive] {
-            Worker::get().post(
-                [hit, folder] {
-                    std::string error;
-                    if (!launcher::install(hit, folder, error))
-                        log("mods: %s: %s", hit.title.c_str(), error.c_str());
-                },
-                [hit, alive] {
-                    if (!alive->ok())
-                        return;
-                    brls::Application::notify("Installed " + hit.title);
-                });
-        },
-            "Install");
+        // The same path the browse list takes: ask, install on the worker, and let the installed list
+        // remember what this file was.
+        installHit(this->kind, instance->id, this->world, this->hit, this->alive, nullptr);
     }
 
     Hit hit;
@@ -1436,16 +1522,137 @@ class ModDetailPage : public brls::BoxLayout
     AlivePtr alive    = std::make_shared<Alive>();
 };
 
-void ModsPage::openDetail(size_t index)
+// ----- Browse Content -------------------------------------------------------------------------
+
+/// What Browse Content opens: the search bar and Modrinth's results for one kind, full screen over the
+/// page that lists what is installed. A pushed page, so it binds B itself.
+class BrowsePage : public brls::List
+{
+  public:
+    BrowsePage(Kind kind, std::string world)
+        : kind(kind)
+        , world(std::move(world))
+    {
+        this->setMargins(24, 24, 24, 24);
+        this->rebuild();
+    }
+
+    ~BrowsePage() override
+    {
+        this->alive->flag = false;
+        release(this->retired);
+    }
+
+    void search(const std::string& words);
+    void rebuild();
+
+  private:
+    void askSearch();
+    /// Opens one result's own page: picture, categories, author and Modrinth's long description.
+    void openDetail(size_t index);
+
+    Kind kind;
+    std::string world;
+    std::string status = "Type what to look for: the results come from Modrinth.";
+    std::vector<Hit> results;
+    std::vector<brls::View*> retired;
+    AlivePtr alive = std::make_shared<Alive>();
+};
+
+void BrowsePage::rebuild()
+{
+    const bool hadFocus = holdsFocus(this);
+    retire(this, this->retired);
+
+    this->addView(new brls::Header(tabLabel(this->kind)));
+    this->addView(ui::item("Search…", this->status, [this] { this->askSearch(); }));
+
+    if (!this->results.empty())
+    {
+        for (size_t i = 0; i < this->results.size(); i++)
+        {
+            const Hit& hit = this->results[i];
+
+            // A picture, then what it is and whether a console can run it: a row holds one line of
+            // each, so the description is cut to fit.
+            std::string detail = ellipsis(hit.description, 68);
+            if (!hit.categories.empty())
+                detail += " · " + ellipsis(hit.categories, 32);
+
+            auto* row = new Row("", hit.title, detail, hit.verdict, [this, i] { this->openDetail(i); });
+            row->setRemote(hit.iconUrl);
+            this->addView(row);
+        }
+    }
+
+    this->addView(ui::text("Downloads are checked against Modrinth's SHA-512 before they are "
+                           "installed.",
+        true, 16));
+
+    if (hadFocus)
+        brls::Application::giveFocus(this);
+}
+
+void BrowsePage::askSearch()
+{
+    ui::ask("Search " + std::string(kindLabel(this->kind)), "Words to look for", "", 64,
+        [this](std::string words) {
+            if (!trim(words).empty())
+                this->search(trim(words));
+        });
+}
+
+void BrowsePage::search(const std::string& words)
+{
+    const Kind searchKind = this->kind;
+    this->status          = "Searching Modrinth…";
+    this->results.clear();
+    log("mods: searching Modrinth for \"%s\"", words.c_str());
+    this->rebuild();
+
+    AlivePtr alive = this->alive;
+    auto found     = std::make_shared<std::vector<Hit>>();
+    auto error     = std::make_shared<std::string>();
+
+    Worker::get().post(
+        [searchKind, words, found, error] { *found = launcher::search(searchKind, words, *error); },
+        [this, alive, found, error, words] {
+            if (!alive->ok())
+                return;
+
+            this->results = std::move(*found);
+            this->status  = error->empty() ? std::to_string(this->results.size()) + " results"
+                                           : *error;
+            log("mods: \"%s\" gave %zu result(s)%s%s", words.c_str(), this->results.size(),
+                error->empty() ? "" : ", ", error->c_str());
+            this->rebuild();
+        });
+}
+
+void ModsPage::openBrowse()
+{
+    Instance* instance = Config::get().current();
+    if (!instance)
+        return;
+
+    if (this->kind() == Kind::DataPack && this->world.empty())
+    {
+        ui::alert("Play a world once, then come back: a data pack goes into one.");
+        return;
+    }
+
+    BrowsePage* page = new BrowsePage(this->kind(), this->world);
+    brls::Application::pushView(page);
+    bindBack(page);
+}
+
+void BrowsePage::openDetail(size_t index)
 {
     if (index >= this->results.size())
         return;
 
     ModDetailPage* page = new ModDetailPage(this->results[index], this->kind, this->world);
     brls::Application::pushView(page);
-    // pushView gives a pushed view Plus to quit and Minus to the frame-rate counter, and nothing else:
-    // the library's Back lives on an AppletFrame, which this page is not. Without this, B did nothing
-    // and the only way off the page was to quit the app.
     bindBack(page);
 }
 
@@ -1852,11 +2059,22 @@ void openScreenForTest(const std::string& name)
         return;
     }
 
-    if (name == "search")
+    if (name == "mods")
     {
-        auto* page = new ModsPage();
+        ModsPage* page = new ModsPage();
         brls::Application::pushView(page);
-        page->searchForTest("smooth");
+        if (const char* tab = std::getenv("HORIZON_TAB"))
+            page->tabForTest((unsigned)std::atoi(tab));
+        bindBack(page);
+        return;
+    }
+
+    if (name == "browse")
+    {
+        BrowsePage* page = new BrowsePage(Kind::ResourcePack, "");
+        brls::Application::pushView(page);
+        page->search("smooth");
+        bindBack(page);
         return;
     }
 

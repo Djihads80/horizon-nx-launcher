@@ -22,11 +22,16 @@ enum class Kind
     DataPack,
 };
 
-/// The five tabs, in order.
+/// The five kinds, in order.
 const std::vector<Kind>& allKinds();
+/// The four the Mods tab has a sub-tab for: what a console has folders for. Modpacks need a computer
+/// to port them, so they are browsed nowhere and listed nowhere.
+const std::vector<Kind>& contentKinds();
 const char* kindLabel(Kind kind);
 /// The folder inside an instance's game folder the kind installs into, `""` when it can't.
 const char* kindTarget(Kind kind);
+/// Whether the launcher can put this kind on the console at all (the pages still say why not).
+bool canInstall(Kind kind);
 
 struct Hit
 {
@@ -57,8 +62,8 @@ std::string plainText(const std::string& markdown);
 std::vector<Hit> search(Kind kind, const std::string& query, std::string& error);
 
 /// Downloads a result's newest file, checks it against Modrinth's SHA-512 and puts it in
-/// `folder` (created if missing). Blocking.
-bool install(const Hit& hit, const std::string& folder, std::string& error);
+/// `folder` (created if missing). Blocking. `installed` is the file's name in that folder.
+bool install(const Hit& hit, const std::string& folder, std::string& installed, std::string& error);
 
 /// The worlds of one game folder (names under saves/ that hold a level.dat).
 std::vector<std::string> worlds(const std::string& gameDir);

@@ -193,6 +193,15 @@ const std::vector<Kind>& allKinds()
     return kinds;
 }
 
+const std::vector<Kind>& contentKinds()
+{
+    static const std::vector<Kind> kinds = { Kind::Mod, Kind::ResourcePack, Kind::ShaderPack,
+        Kind::DataPack };
+    return kinds;
+}
+
+bool canInstall(Kind kind) { return kind == Kind::ResourcePack || kind == Kind::DataPack; }
+
 const char* kindLabel(Kind kind)
 {
     switch (kind)
@@ -276,7 +285,7 @@ std::vector<Hit> search(Kind kind, const std::string& query, std::string& error)
     return hits;
 }
 
-bool install(const Hit& hit, const std::string& folder, std::string& error)
+bool install(const Hit& hit, const std::string& folder, std::string& installed, std::string& error)
 {
     if (!hit.installable)
     {
@@ -326,6 +335,7 @@ bool install(const Hit& hit, const std::string& folder, std::string& error)
     }
 
     log("mods: installed %s", target.c_str());
+    installed = file.name;
     return true;
 }
 

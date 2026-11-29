@@ -81,36 +81,38 @@ class InstancesPage : public brls::List
     AlivePtr alive = std::make_shared<Alive>();
 };
 
-/// Mods: the browser, five kinds, installs what a console can run.
-class ModsPage : public brls::List
+/// Mods: four sub-tabs of what is installed (Mods, Resource Packs, Shader Packs, Data Packs), L and R
+/// between them, and Browse Content, which opens Modrinth's browser full screen over them.
+class ModsPage : public brls::BoxLayout
 {
   public:
     ModsPage();
     ~ModsPage() override;
+    /// Lists what is installed again: Browse Content installs into the folder this page shows, and a
+    /// pop restores a focus that a stale row would have lost.
+    void willAppear(bool resetState = false) override;
     void rebuild();
 
 #ifdef HORIZON_DESKTOP
-    /// The desktop harness runs a search without a keyboard.
-    void searchForTest(const std::string& words);
+    /// The desktop harness opens a sub-tab without a controller to press L and R with.
+    void tabForTest(unsigned index);
 #endif
 
   private:
-    void runSearch(const std::string& words);
-    void askSearch();
-    void install(size_t index);
-    void pickWorld();
-    /// Opens one result's own page: picture, categories, author and Modrinth's long description.
-    void openDetail(size_t index);
-    /// Focus the first row: a rebuild replaces them, and a screen whose focused row was deleted
-    /// answers nothing.
+    /// The sub-tab in use.
+    Kind kind() const;
+    void step(int direction);
     void focusFirst();
+    /// Opens the browser for the current sub-tab.
+    void openBrowse();
+    void pickWorld(const std::vector<std::string>& names);
+    void remove(const std::string& file, const std::string& title);
 
-    Kind kind = Kind::ResourcePack;
-    std::string status = "Pick a kind, then Search.";
+    brls::View* bar  = nullptr;
+    brls::List* list = nullptr;
+    unsigned active  = 0;
     std::string world; // where data packs go
-    std::vector<Hit> results;
     std::vector<brls::View*> retired;
-    AlivePtr alive = std::make_shared<Alive>();
 };
 
 /// Settings: accounts, appearance, and what the launcher does.
