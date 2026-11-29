@@ -1107,7 +1107,7 @@ class ContentTabs : public brls::View
 /// show the project's name and picture instead of a file name. `done` runs on the UI thread with the
 /// error, "" when it worked.
 void installHit(Kind kind, const std::string& instanceId, const std::string& world, const Hit& hit,
-    AlivePtr alive, std::function<void(std::string)> done)
+    AlivePtr alive, std::function<void(std::string)> done, const Version* version = nullptr)
 {
     if (!hit.installable || !canInstall(kind))
     {
@@ -1125,12 +1125,17 @@ void installHit(Kind kind, const std::string& instanceId, const std::string& wor
 
     auto error = std::make_shared<std::string>();
 
+    const Version chosen = version ? *version : Version();
+    const bool one       = version != nullptr;
+
     ui::confirm("Install \"" + hit.title + "\" into\n" + folder + "?",
-        [hit, kind, instanceId, world, folder, alive, done, error] {
+        [hit, kind, instanceId, world, folder, alive, done, error, chosen, one] {
             Worker::get().post(
-                [hit, kind, instanceId, world, folder, error] {
+                [hit, kind, instanceId, world, folder, error, chosen, one] {
                     std::string file;
-                    if (launcher::install(hit, folder, file, *error))
+                    const bool ok = one ? launcher::installFile(chosen, folder, file, *error)
+                                        : launcher::install(hit, folder, file, *error);
+                    if (ok)
                         content::remember(kind, instanceId, world, file, hit);
                 },
                 [hit, alive, done, error] {
@@ -1173,6 +1178,12 @@ ModsPage::ModsPage()
     });
     this->registerAction("Next", brls::Key::R, [this] {
         this->step(+1);
+        return true;
+    });
+
+    // Y is multi-select: from there A picks rows, X deletes the picks, Y again puts it away.
+    this->registerAction("Select", brls::Key::Y, [this] {
+        this->selecting(!this->selecting_mode);
         return true;
     });
 
@@ -1223,6 +1234,16 @@ void ModsPage::focusFirst()
 }
 
 #ifdef HORIZON_DESKTOP
+void ModsPage::selectForTest(size_t count)
+{
+    this->selecting_mode = true;
+    this->selected.clear();
+    for (size_t i = 0; i < count && i < this->items.size(); i++)
+        this->selected.insert(this->items[i].file);
+    this->rebuild();
+    this->focusFirst();
+}
+
 void ModsPage::tabForTest(unsigned index)
 {
     this->active = std::min(index, (unsigned)contentKinds().size() - 1);
@@ -1270,10 +1291,14 @@ void ModsPage::rebuild()
     this->list->addView(new Row("", "Browse Content", browseNote, "",
         [this] { this->openBrowse(); }, nullptr, 56, "+"));
 
-    this->list->addView(new brls::Header("Installed"));
+    this->list->addView(new brls::Header(this->selecting_mode
+            ? "Installed — A picks, X deletes"
+            : "Installed"));
 
-    const std::vector<content::Item> items =
+    this->items =
         instance ? content::installed(kind, id, this->world) : std::vector<content::Item>();
+    const std::vector<content::Item>& items = this->items;
+    this->rows.clear();
 
     if (worldMissing)
         this->list->addView(ui::text("Play a world once, then come back: a data pack goes into one.",
@@ -1286,20 +1311,60 @@ void ModsPage::rebuild()
     {
         // A picture when the launcher knows the project, its first letter when it doesn't; the file
         // name under it, because two versions of one pack look the same otherwise.
-        auto* row = new Row("", item.title, ellipsis(item.file, 52),
-            item.bytes != 0 ? humanSize(item.bytes) : "", nullptr, nullptr, 64,
-            item.title.empty() ? "?" : item.title.substr(0, 1));
+        auto* row = new Row("", item.title, ellipsis(item.file, 52), marker(item, this->selected),
+            nullptr, nullptr, 64, item.title.empty() ? "?" : item.title.substr(0, 1));
         row->setIconSlot(icons::request(kind, id, this->world, item.file));
 
-        const std::string title = item.title;
         const std::string file  = item.file;
-        row->registerAction("Remove", brls::Key::X, [this, file, title] {
+        const std::string title = item.title;
+        row->registerAction("OK", brls::Key::A, [this, file] {
+            this->toggle(file);
+            return true;
+        });
+        row->registerAction("Delete", brls::Key::X, [this, file, title] {
             this->remove(file, title);
             return true;
         });
 
+        this->rows[file] = row;
         this->list->addView(row);
     }
+}
+
+/// What a row shows on its right: whether it is picked, or how big it is.
+std::string ModsPage::marker(const content::Item& item, const std::set<std::string>& selected)
+{
+    if (selected.count(item.file) > 0)
+        return "Selected";
+    return item.bytes != 0 ? humanSize(item.bytes) : "";
+}
+
+void ModsPage::toggle(const std::string& file)
+{
+    // Picking a row is what multi-select is: Y is for starting and stopping it explicitly.
+    this->selecting_mode = true;
+    if (!this->selected.erase(file))
+        this->selected.insert(file);
+
+    for (const content::Item& item : this->items)
+    {
+        auto found = this->rows.find(item.file);
+        if (found == this->rows.end())
+            continue;
+
+        if (Row* row = dynamic_cast<Row*>(found->second))
+            row->set("", item.title, ellipsis(item.file, 52), marker(item, this->selected));
+    }
+}
+
+void ModsPage::selecting(bool on)
+{
+    this->selecting_mode = on;
+    if (!on)
+        this->selected.clear();
+
+    this->rebuild();
+    this->focusFirst();
 }
 
 void ModsPage::pickWorld(const std::vector<std::string>& names)
@@ -1330,20 +1395,45 @@ void ModsPage::remove(const std::string& file, const std::string& title)
     if (folder.empty())
         return;
 
-    ui::confirm("Remove \"" + title + "\"?\n\n" + file + " leaves " + folder + ".",
-        [this, kind, id, world, file, folder] {
-            if (!removeTree(folder + "/" + file))
+    // X on a picked row deletes the picks; otherwise just the row it is on.
+    std::vector<std::string> files;
+    if (this->selecting_mode && !this->selected.empty())
+        files.assign(this->selected.begin(), this->selected.end());
+    else
+        files.push_back(file);
+
+    std::string question = files.size() == 1
+        ? "Delete \"" + title + "\"?\n\n" + file + " leaves " + folder + "."
+        : "Delete " + std::to_string(files.size()) + " files?";
+    for (size_t i = 1; i < files.size(); i++)
+        question += "\n" + files[i];
+
+    ui::confirm(question,
+        [this, kind, id, world, files, folder] {
+            size_t gone = 0;
+            for (const std::string& name : files)
             {
-                ui::alert("Could not remove " + file + ".");
-                return;
+                if (!removeTree(folder + "/" + name))
+                    continue;
+                content::forget(kind, id, world, name);
+                this->selected.erase(name);
+                gone++;
             }
 
-            content::forget(kind, id, world, file);
-            brls::Application::notify("Removed");
+            if (gone == 0)
+            {
+                ui::alert("Could not delete those files.");
+                return;
+            }
+            if (this->selected.empty())
+                this->selecting_mode = false;
+
+            brls::Application::notify(gone == 1 ? "Deleted"
+                                               : "Deleted " + std::to_string(gone) + " files");
             this->rebuild();
             this->focusFirst();
         },
-        "Remove");
+        "Delete");
 }
 
 // ----- One project, up close ------------------------------------------------------------------
@@ -1471,11 +1561,131 @@ class TextView : public brls::View
     float line    = 0.0f; // how tall one line is, measured with it
 };
 
-/// One project, up close: picture, name, short description, categories and author down the left; the
-/// project's own description on the right, with Install above it.
+/// A round picture: a Modrinth user's avatar, or their name's first letter until it arrives.
+class Avatar : public brls::View
+{
+  public:
+    explicit Avatar(unsigned side)
+    {
+        this->setWidth(side);
+        this->setHeight(side);
+    }
+
+    void setPicture(std::string url)
+    {
+        this->url = std::move(url);
+        pictures::request(this->url);
+        this->invalidate();
+    }
+
+    void setLetter(std::string value) { this->letter = std::move(value); }
+
+    void draw(NVGcontext* vg, int x, int y, unsigned width, unsigned height, brls::Style* style,
+        brls::FrameContext* ctx) override
+    {
+        const float side = (float)std::min(width, height);
+        const int image  = pictures::texture(this->url);
+
+        nvgBeginPath(vg);
+        nvgCircle(vg, (float)x + side / 2.0f, (float)y + side / 2.0f, side / 2.0f);
+        if (image != 0)
+            nvgFillPaint(vg,
+                nvgImagePattern(vg, (float)x, (float)y, side, side, 0.0f, image, 1.0f));
+        else
+            nvgFillColor(vg, nvgRGBA(0, 255, 204, 46));
+        nvgFill(vg);
+
+        if (image == 0 && !this->letter.empty())
+        {
+            nvgFontFaceId(vg, ctx->fontStash->regular);
+            nvgFontSize(vg, side * 0.45f);
+            nvgTextAlign(vg, NVG_ALIGN_CENTER | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, nvgRGBA(0, 255, 204, 150));
+            nvgText(vg, (float)x + side / 2.0f, (float)y + side / 2.0f, this->letter.c_str(), nullptr);
+        }
+    }
+
+  private:
+    std::string url, letter;
+};
+
+/// One of the screenshots Modrinth shows on a project's page: the picture across the row, its caption
+/// under it. Focusable so the list scrolls to it, like any other row.
+class ShotView : public brls::View
+{
+  public:
+    explicit ShotView(const Shot& shot)
+        : url(shot.url)
+        , caption(shot.title.empty() ? shot.description
+                                     : (shot.description.empty() ? shot.title
+                                                                 : shot.title + " — " + shot.description))
+    {
+        this->setHeight(224);
+        pictures::request(this->url);
+    }
+
+    View* getDefaultFocus() override { return this; }
+
+    void draw(NVGcontext* vg, int x, int y, unsigned width, unsigned height, brls::Style* style,
+        brls::FrameContext* ctx) override
+    {
+        const float picture = (float)height - 44.0f;
+        const int image     = pictures::texture(this->url);
+
+        nvgBeginPath(vg);
+        nvgRect(vg, (float)x, (float)y, (float)width, picture);
+        if (image != 0)
+        {
+            // Cover the row: the picture keeps its proportions and is cropped, never stretched.
+            int imageWidth = 0, imageHeight = 0;
+            nvgImageSize(vg, image, &imageWidth, &imageHeight);
+            const float scale = imageWidth > 0 && imageHeight > 0
+                ? std::max((float)width / (float)imageWidth, picture / (float)imageHeight)
+                : 1.0f;
+            const float drawWidth  = (float)imageWidth * scale;
+            const float drawHeight = (float)imageHeight * scale;
+            nvgFillPaint(vg,
+                nvgImagePattern(vg, (float)x + ((float)width - drawWidth) / 2.0f,
+                    (float)y + (picture - drawHeight) / 2.0f, drawWidth, drawHeight, 0.0f, image,
+                    1.0f));
+        }
+        else
+            nvgFillColor(vg, nvgRGBA(0, 255, 204, 46));
+        nvgFill(vg);
+
+        if (!this->caption.empty())
+        {
+            nvgFontFaceId(vg, ctx->fontStash->regular);
+            nvgFontSize(vg, 17.0f);
+            nvgTextAlign(vg, NVG_ALIGN_LEFT | NVG_ALIGN_MIDDLE);
+            nvgFillColor(vg, ctx->theme->descriptionColor);
+            nvgText(vg, (float)x + 4.0f, (float)y + picture + 22.0f,
+                ellipsis(this->caption, 78).c_str(), nullptr);
+        }
+    }
+
+  private:
+    std::string url, caption;
+};
+
+/// One project, up close: picture, name, short description, categories and the author's own picture
+/// down the left; down the right, a row of tabs — the description with the install button above it, the
+/// screenshots Modrinth shows, and every version that can be downloaded.
 class ModDetailPage : public brls::BoxLayout
 {
   public:
+#ifdef HORIZON_DESKTOP
+    /// The desktop harness opens a tab of this page without a controller.
+    void tabForTest(unsigned index)
+    {
+        this->tab = std::min(index, 2u);
+        if (this->bar)
+            this->bar->setActive(this->tab);
+        this->showTab();
+        this->focusFirst();
+    }
+#endif
+
     ModDetailPage(const Hit& hit, Kind kind, std::string world)
         : brls::BoxLayout(brls::BoxLayoutOrientation::HORIZONTAL)
         , hit(hit)
@@ -1484,48 +1694,75 @@ class ModDetailPage : public brls::BoxLayout
     {
         this->setMargins(24, 32, 24, 32);
 
+        // ----- Left: what the project is ------------------------------------------------------
         auto* left = new brls::BoxLayout(brls::BoxLayoutOrientation::VERTICAL);
         left->setWidth(400);
         left->setMargins(0, 28, 0, 0);
-        left->setSpacing(12);
+        left->setSpacing(14);
         left->addView(new IconView(hit.iconUrl,
             hit.title.empty() ? "?" : hit.title.substr(0, 1), 220));
         left->addView(ui::text(hit.title, true, 26));
         if (!hit.description.empty())
             left->addView(ui::text(hit.description, true, 18));
+
+        // A gap, so the categories are a block of their own rather than another line of the summary.
+        left->addView(space(10));
         if (!hit.categories.empty())
             left->addView(ui::text("Categories\n" + hit.categories, true, 17));
+
+        left->addView(space(10));
         if (!hit.author.empty())
-            left->addView(ui::text("by " + hit.author, true, 17));
+        {
+            auto* by = new brls::BoxLayout(brls::BoxLayoutOrientation::HORIZONTAL);
+            by->setHeight(44);
+            by->setSpacing(12);
+            this->avatar = new Avatar(44);
+            this->avatar->setLetter(hit.author.substr(0, 1));
+            by->addView(this->avatar);
+            by->addView(ui::text("by " + hit.author, true, 17), true);
+            left->addView(by);
+        }
         this->addView(left);
 
+        // ----- Right: the tabs, and whatever the tab shows ------------------------------------
         auto* right = new brls::BoxLayout(brls::BoxLayoutOrientation::VERTICAL);
         right->setMargins(0, 12, 0, 12);
-        right->setSpacing(12);
+        right->setSpacing(10);
 
-        // A row even when it can't be installed: a page with nothing focusable in it has no focus at
-        // all, and nothing would then answer Up, Down or Back.
-        right->addView(ui::item(hit.installable ? "Install" : hit.verdict, hit.note,
-            hit.installable ? std::function<void()>([this] { this->install(); }) : nullptr));
+        this->bar = new ContentTabs({ "Description", "Gallery", "Files" }, 0);
+        right->addView(this->bar);
 
-        // The long description is read from the project's own page, so it is text that fills in.
-        this->body = new TextView("Reading Modrinth's description…", 19);
-        right->addView(this->body, true);
-
+        this->list = new brls::List();
+        this->list->setMargins(8, 0, 0, 0);
+        right->addView(this->list, true);
         this->addView(right, true);
 
-        // A screenful at a time, on the directions that would otherwise move a focus: the description
-        // is the only thing here that is longer than the box it sits in, and the library will not
-        // scroll to anything that has no focus.
+        // L and R walk the tabs, as they do on the Mods tab.
+        this->registerAction("Previous", brls::Key::L, [this] {
+            this->step(-1);
+            return true;
+        });
+        this->registerAction("Next", brls::Key::R, [this] {
+            this->step(+1);
+            return true;
+        });
+
+        // The description is the only thing here longer than the box it sits in: Up and Down page it
+        // rather than move a focus that has nowhere to go.
         this->registerAction("Down", brls::Key::DDOWN, [this] {
-            this->body->scroll(this->body->page());
+            if (this->body)
+                this->body->scroll(this->body->page());
             return true;
         });
         this->registerAction("Up", brls::Key::DUP, [this] {
-            this->body->scroll(-this->body->page());
+            if (this->body)
+                this->body->scroll(-this->body->page());
             return true;
         });
 
+        this->showTab();
+
+        // The page's own text and pictures arrive from Modrinth once the tab is already up.
         auto page  = std::make_shared<Project>();
         auto error = std::make_shared<std::string>();
         const std::string id = hit.id;
@@ -1536,21 +1773,195 @@ class ModDetailPage : public brls::BoxLayout
                 if (!alive->ok())
                     return;
 
+                this->shots = page->shots;
                 if (!error->empty())
-                {
-                    this->body->setText(*error);
-                    return;
-                }
+                    this->bodyText = *error;
+                else if (!page->body.empty())
+                    this->bodyText = page->body;
+                else if (!page->shots.empty())
+                    this->bodyText = "Modrinth's description for this one is pictures only: see the "
+                                     "Gallery tab.";
+                else
+                    this->bodyText = "Modrinth has no description for this one.";
+                log("mods: description of %s, %zu characters, %zu screenshot(s)",
+                    this->hit.title.c_str(), page->body.size(), page->shots.size());
 
-                // Empty once Modrinth answered with no body at all.
-                this->body->setText(page->body.empty() ? "Modrinth has no description for this one."
-                                                       : page->body);
-                log("mods: description of %s, %zu characters", this->hit.title.c_str(),
-                    page->body.size());
+                // The description tab may be the one showing; the others rebuild when they are opened.
+                if (this->tab == 0)
+                {
+                    if (this->body)
+                        this->body->setText(this->bodyText);
+                }
+                if (this->tab == 1)
+                    this->showTab();
+            });
+
+        // The author's own picture, from their profile.
+        auto avatar = std::make_shared<std::string>();
+        auto why    = std::make_shared<std::string>();
+        const std::string author = hit.author;
+        Worker::get().post([author, avatar, why] { *avatar = userAvatar(author, *why); },
+            [this, alive, avatar] {
+                if (!alive->ok() || avatar->empty())
+                    return;
+                if (this->avatar)
+                    this->avatar->setPicture(*avatar);
             });
     }
 
+    ~ModDetailPage() override
+    {
+        this->alive->flag = false;
+        release(this->retired);
+    }
+
   private:
+    /// A transparent block of `height` pixels: space between two things that would otherwise sit on
+    /// each other.
+    brls::View* space(unsigned height)
+    {
+        auto* gap = new brls::Rectangle(nvgRGBA(0, 0, 0, 0));
+        gap->setHeight(height);
+        return gap;
+    }
+
+    bool installed(content::Item& item)
+    {
+        Instance* instance = Config::get().current();
+        return instance && content::fromProject(this->kind, instance->id, this->world, this->hit.id, item);
+    }
+
+    void step(int direction)
+    {
+        const int next = ((int)this->tab + direction + 3) % 3;
+        if (next == (int)this->tab)
+            return;
+
+        this->tab = (unsigned)next;
+        if (this->bar)
+            this->bar->setActive(this->tab);
+        this->showTab();
+        this->focusFirst();
+    }
+
+    void focusFirst()
+    {
+        brls::View* focus = this->list ? this->list->getDefaultFocus() : nullptr;
+        if (focus)
+            focus = focus->getDefaultFocus();
+        brls::Application::giveFocus(focus ? focus : this->list);
+    }
+
+    /// Fills the right-hand list for the tab in use. Only the list's own children change: a box layout
+    /// is not safe to take children out of.
+    void showTab()
+    {
+        retire(this->list, this->retired);
+        this->body = nullptr;
+
+        if (this->tab == 0)
+        {
+            Instance* instance = Config::get().current();
+            content::Item item;
+            const bool there = instance && this->installed(item);
+
+            // A console cannot run every kind, so a kind it cannot run has no button at all.
+            if (there)
+            {
+                auto* button = new brls::Button(brls::ButtonStyle::REGULAR);
+                button->setLabel("Uninstall");
+                button->setHeight(70);
+                button->getClickEvent()->subscribe([this](brls::View*) { this->uninstall(); });
+                this->list->addView(button);
+            }
+            else if (canInstall(this->kind) && this->hit.installable)
+            {
+                auto* button = new brls::Button(brls::ButtonStyle::PRIMARY);
+                button->setLabel("Install");
+                button->setHeight(70);
+                button->getClickEvent()->subscribe([this](brls::View*) { this->install(); });
+                this->list->addView(button);
+            }
+            else
+            {
+                this->list->addView(ui::text(this->hit.verdict + "\n" + this->hit.note, true, 17));
+            }
+
+            this->body = new TextView(this->bodyText.empty() ? "Reading Modrinth's description…"
+                                                             : this->bodyText, 19);
+            // The list gives a child its own height, and text has none of its own: as tall as what is
+            // left of the screen under the tabs and the button.
+            const int room = (int)brls::Application::contentHeight - 200;
+            this->body->setHeight((unsigned)std::max(160, room));
+            this->list->addView(this->body);
+            return;
+        }
+
+        if (this->tab == 1)
+        {
+            if (this->shots.empty())
+            {
+                this->list->addView(
+                    ui::text("Modrinth has no screenshots for this one yet.", true, 17));
+                return;
+            }
+
+            for (const Shot& shot : this->shots)
+                this->list->addView(new ShotView(shot));
+            return;
+        }
+
+        // Files: every version Modrinth has, newest first.
+        if (this->published.empty())
+        {
+            this->list->addView(ui::text(this->versionsStatus.empty()
+                                             ? "Reading the versions Modrinth has…"
+                                             : this->versionsStatus,
+                true, 17));
+            if (this->versionsStatus.empty())
+                this->loadVersions();
+            return;
+        }
+
+        for (size_t i = 0; i < this->published.size(); i++)
+        {
+            const Version& version = this->published[i];
+            std::string detail     = version.fileName;
+            if (!version.gameVersions.empty())
+                detail += " · " + version.gameVersions;
+            if (version.size != 0)
+                detail += " · " + humanSize(version.size);
+
+            this->list->addView(ui::item(
+                (version.number.empty() ? version.name : version.number) +
+                    (version.channel.empty() ? "" : " · " + version.channel),
+                detail, [this, i] { this->installVersion(i); }, version.date.substr(0, 10)));
+        }
+    }
+
+    void loadVersions()
+    {
+        auto list  = std::make_shared<std::vector<Version>>();
+        auto error = std::make_shared<std::string>();
+        const std::string id = this->hit.id;
+        AlivePtr alive       = this->alive;
+
+        Worker::get().post([id, list, error] { *list = versions(id, *error); },
+            [this, alive, list, error] {
+                if (!alive->ok())
+                    return;
+
+                this->published      = std::move(*list);
+                this->versionsStatus = error->empty()
+                    ? (this->published.empty() ? "This project lists no files." : "")
+                    : *error;
+                log("mods: %s has %zu version(s)%s%s", this->hit.title.c_str(), this->published.size(),
+                    error->empty() ? "" : ", ", error->c_str());
+                if (this->tab == 2)
+                    this->showTab();
+            });
+    }
+
     void install()
     {
         Instance* instance = Config::get().current();
@@ -1559,14 +1970,71 @@ class ModDetailPage : public brls::BoxLayout
 
         // The same path the browse list takes: ask, install on the worker, and let the installed list
         // remember what this file was.
-        installHit(this->kind, instance->id, this->world, this->hit, this->alive, nullptr);
+        installHit(this->kind, instance->id, this->world, this->hit, this->alive, [this](std::string) {
+            this->showTab(); // the button is now Uninstall
+        });
+    }
+
+    void installVersion(size_t index)
+    {
+        if (index >= this->published.size())
+            return;
+
+        Instance* instance = Config::get().current();
+        if (!instance)
+            return;
+
+        const Version version = this->published[index];
+        installHit(this->kind, instance->id, this->world, this->hit, this->alive,
+            [this](std::string) { this->showTab(); }, &version);
+    }
+
+    void uninstall()
+    {
+        Instance* instance = Config::get().current();
+        if (!instance)
+            return;
+
+        content::Item item;
+        if (!this->installed(item))
+            return;
+
+        const Kind kind         = this->kind;
+        const std::string id    = instance->id;
+        const std::string world = this->world;
+        const std::string file  = item.file;
+        const std::string folder = content::folder(kind, id, world);
+
+        ui::confirm("Uninstall \"" + item.title + "\"?\n\n" + file + " leaves " + folder + ".",
+            [this, kind, id, world, file, folder] {
+                if (!removeTree(folder + "/" + file))
+                {
+                    ui::alert("Could not remove " + file + ".");
+                    return;
+                }
+
+                content::forget(kind, id, world, file);
+                brls::Application::notify("Uninstalled");
+                this->showTab();
+                this->focusFirst();
+            },
+            "Uninstall");
     }
 
     Hit hit;
     Kind kind;
     std::string world;
-    TextView* body = nullptr;
-    AlivePtr alive    = std::make_shared<Alive>();
+    unsigned tab      = 0;
+    ContentTabs* bar  = nullptr;
+    brls::List* list  = nullptr;
+    TextView* body    = nullptr;
+    Avatar* avatar    = nullptr;
+    std::string bodyText;
+    std::vector<Shot> shots;
+    std::vector<Version> published;
+    std::string versionsStatus;
+    std::vector<brls::View*> retired;
+    AlivePtr alive = std::make_shared<Alive>();
 };
 
 // ----- Browse Content -------------------------------------------------------------------------
@@ -2121,6 +2589,31 @@ void openScreenForTest(const std::string& name)
             "https://cdn.modrinth.com/data/AANobbMI/295862f4724dc3f78df3447ad6072b2dcd3ef0c9_96.webp";
         ModDetailPage* page = new ModDetailPage(hit, Kind::Mod, "");
         brls::Application::pushView(page);
+        if (const char* tab = std::getenv("HORIZON_TAB"))
+            page->tabForTest((unsigned)std::atoi(tab));
+        bindBack(page);
+        return;
+    }
+
+    if (name == "pack")
+    {
+        // An installable kind, so the page shows the button the console gets for a resource pack.
+        Hit hit;
+        hit.id          = "r4GILswZ";
+        hit.title       = "Faithful 64x";
+        hit.description = "A 64x resolution resource pack: the vanilla look, drawn at four times the "
+                          "detail.";
+        hit.categories  = "64x, Decoration, Vanilla-like";
+        hit.author      = "Faithful Team";
+        hit.verdict     = "Works";
+        hit.note        = "A resource pack loads as it does in the game's Resource Packs screen.";
+        hit.installable = true;
+        hit.iconUrl     = "https://cdn.modrinth.com/data/r4GILswZ/9ff7d3c66d6a263c158c2ef034b0361fdfbf354b.png";
+
+        ModDetailPage* page = new ModDetailPage(hit, Kind::ResourcePack, "");
+        brls::Application::pushView(page);
+        if (const char* tab = std::getenv("HORIZON_TAB"))
+            page->tabForTest((unsigned)std::atoi(tab));
         bindBack(page);
         return;
     }
@@ -2131,6 +2624,8 @@ void openScreenForTest(const std::string& name)
         brls::Application::pushView(page);
         if (const char* tab = std::getenv("HORIZON_TAB"))
             page->tabForTest((unsigned)std::atoi(tab));
+        if (const char* picks = std::getenv("HORIZON_PICKS"))
+            page->selectForTest((size_t)std::atoi(picks));
         bindBack(page);
         return;
     }

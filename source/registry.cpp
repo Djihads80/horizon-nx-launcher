@@ -118,74 +118,6 @@ std::string joinVersions(const json& value, Kind kind)
     return out;
 }
 
-/// The newest version's main file, with the checksum Modrinth lists for it.
-struct File
-{
-    std::string name, url, sha512;
-    uint64_t size = 0;
-};
-
-bool newestFile(const std::string& id, File& file, std::string& error)
-{
-    HttpResult result = httpRequest("GET", std::string(API) + "/project/" + id + "/version", {}, "",
-        { "Accept: application/json" });
-    if (!result.error.empty())
-    {
-        error = result.error;
-        return false;
-    }
-    if (!result.ok())
-    {
-        error = "Modrinth did not answer for this project.";
-        return false;
-    }
-
-    json versions = json::parse(result.body, nullptr, false);
-    if (versions.is_discarded() || !versions.is_array() || versions.empty())
-    {
-        error = "This project has no files.";
-        return false;
-    }
-
-    // The newest by date; the API lists them newest first but doesn't promise it.
-    const json* newest = nullptr;
-    for (const json& version : versions)
-    {
-        if (newest == nullptr || version.value("date_published", "") > newest->value("date_published", ""))
-            newest = &version;
-    }
-
-    const json& files = (*newest)["files"];
-    if (!files.is_array() || files.empty())
-    {
-        error = "This project has no files.";
-        return false;
-    }
-
-    const json* chosen = &files[0];
-    for (const json& candidate : files)
-        if (candidate.value("primary", false))
-            chosen = &candidate;
-
-    file.name = chosen->value("filename", "");
-    file.url  = chosen->value("url", "");
-    file.size = chosen->value("size", 0ULL);
-    if (chosen->contains("hashes") && (*chosen)["hashes"].contains("sha512"))
-        file.sha512 = (*chosen)["hashes"]["sha512"].get<std::string>();
-
-    if (file.url.empty() || file.name.empty())
-    {
-        error = "This project has no file to download.";
-        return false;
-    }
-    if (file.sha512.empty())
-    {
-        error = "Modrinth lists no checksum for this file, so it is not installed.";
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 const std::vector<Kind>& allKinds()
@@ -287,47 +219,117 @@ std::vector<Hit> search(Kind kind, const std::string& query, std::string& error)
     return hits;
 }
 
-bool install(const Hit& hit, const std::string& folder, std::string& installed, std::string& error)
+std::vector<Version> versions(const std::string& projectId, std::string& error)
 {
-    if (!hit.installable)
+    std::vector<Version> list;
+
+    HttpResult result = httpRequest("GET",
+        std::string(API) + "/project/" + urlEncode(projectId) + "/version", {}, "",
+        { "Accept: application/json" });
+    if (!result.error.empty())
     {
-        error = "This kind can't be installed on the console.";
-        return false;
+        error = result.error;
+        return list;
+    }
+    if (!result.ok())
+    {
+        error = "Modrinth did not answer for this project.";
+        return list;
     }
 
-    File file;
-    if (!newestFile(hit.id, file, error))
-        return false;
+    json value = json::parse(result.body, nullptr, false);
+    if (value.is_discarded() || !value.is_array())
+    {
+        error = "Modrinth's answer could not be read.";
+        return list;
+    }
 
+    for (const json& item : value)
+    {
+        Version version;
+        version.name    = field(item, "name");
+        version.number  = field(item, "version_number");
+        version.channel = field(item, "version_type");
+        version.date    = field(item, "date_published");
+        version.id      = field(item, "id");
+        version.gameVersions = listField(item, "game_versions");
+
+        // Every version lists the files it was published with; the primary one is the download.
+        const json* chosen = nullptr;
+        if (item.contains("files") && item["files"].is_array())
+        {
+            for (const json& file : item["files"])
+            {
+                const bool primary = file.contains("primary") && file["primary"].is_boolean()
+                    && file["primary"].get<bool>();
+                if (chosen == nullptr || primary)
+                    chosen = &file;
+            }
+        }
+
+        if (chosen)
+        {
+            version.fileName = field(*chosen, "filename");
+            version.url      = field(*chosen, "url");
+            if (chosen->contains("size") && (*chosen)["size"].is_number_unsigned())
+                version.size = (*chosen)["size"].get<uint64_t>();
+            if (chosen->contains("hashes") && (*chosen)["hashes"].contains("sha512"))
+                version.sha512 = (*chosen)["hashes"]["sha512"].get<std::string>();
+        }
+
+        if (version.id.empty())
+            continue;
+        list.push_back(version);
+    }
+
+    std::stable_sort(list.begin(), list.end(), [](const Version& a, const Version& b) {
+        return a.date > b.date;
+    });
+    return list;
+}
+
+bool installFile(const Version& version, const std::string& folder, std::string& installed,
+    std::string& error)
+{
+    if (version.url.empty() || version.fileName.empty())
+    {
+        error = "That version has no file to download.";
+        return false;
+    }
+    if (version.sha512.empty())
+    {
+        error = "Modrinth lists no checksum for that file, so it is not installed.";
+        return false;
+    }
     if (!makeDirs(folder))
     {
         error = "Could not create " + folder + ".";
         return false;
     }
 
-    std::string part = folder + "/" + file.name + ".part";
-    if (!httpDownload(file.url, part, { "Accept: application/octet-stream" }, error))
+    const std::string part = folder + "/" + version.fileName + ".part";
+    if (!httpDownload(version.url, part, { "Accept: application/octet-stream" }, error))
         return false;
 
     uint64_t size = 0;
-    if (!fileSize(part, size) || (file.size != 0 && size != file.size))
+    if (!fileSize(part, size) || (version.size != 0 && size != version.size))
     {
         removeTree(part);
         error = "The download was incomplete.";
         return false;
     }
 
-    std::string digest = sha512FileHex(part);
-    if (lower(digest) != lower(file.sha512))
+    const std::string digest = sha512FileHex(part);
+    if (lower(digest) != lower(version.sha512))
     {
         removeTree(part);
-        log("mods: %s hashed %s, Modrinth lists %s", file.name.c_str(), digest.c_str(),
-            file.sha512.c_str());
+        log("mods: %s hashed %s, Modrinth lists %s", version.fileName.c_str(), digest.c_str(),
+            version.sha512.c_str());
         error = "The file did not match its checksum.";
         return false;
     }
 
-    std::string target = folder + "/" + file.name;
+    const std::string target = folder + "/" + version.fileName;
     removeTree(target);
     if (::rename(part.c_str(), target.c_str()) != 0)
     {
@@ -337,15 +339,58 @@ bool install(const Hit& hit, const std::string& folder, std::string& installed, 
     }
 
     log("mods: installed %s", target.c_str());
-    installed = file.name;
+    installed = version.fileName;
     return true;
+}
+
+std::string userAvatar(const std::string& username, std::string& error)
+{
+    if (username.empty())
+        return "";
+
+    HttpResult result = httpRequest("GET",
+        std::string(API) + "/user/" + urlEncode(username), {}, "", { "Accept: application/json" });
+    if (!result.ok())
+    {
+        if (result.error.empty())
+            error = "Modrinth did not answer for that user (" + std::to_string(result.status) + ").";
+        else
+            error = result.error;
+        return "";
+    }
+
+    json value = json::parse(result.body, nullptr, false);
+    if (value.is_discarded() || !value.is_object())
+        return "";
+
+    return field(value, "avatar_url");
+}
+
+bool install(const Hit& hit, const std::string& folder, std::string& installed, std::string& error)
+{
+    if (!hit.installable)
+    {
+        error = "This kind can't be installed on the console.";
+        return false;
+    }
+
+    const std::vector<Version> published = versions(hit.id, error);
+    if (published.empty())
+    {
+        if (error.empty())
+            error = "This project has no files.";
+        return false;
+    }
+
+    // The newest by date, which versions() already sorts.
+    return installFile(published.front(), folder, installed, error);
 }
 
 namespace
 {
 
-/// The projects behind a list of versions: one request for all the ids, so a list of files costs two
-/// requests and not two per file.
+/// The projects behind a list of version ids: one request for all of them, so a page of files costs
+/// two requests and not two per file.
 std::map<std::string, Owner> projectsFor(const std::vector<std::string>& ids)
 {
     std::map<std::string, Owner> owners;
@@ -481,6 +526,21 @@ Project project(const std::string& id, std::string& error)
     page.iconUrl    = field(value, "icon_url");
     page.categories = listField(value, "categories");
     page.body       = plainText(field(value, "body"));
+
+    if (value.contains("gallery") && value["gallery"].is_array())
+    {
+        for (const json& item : value["gallery"])
+        {
+            // Modrinth sends null for a screenshot with no title or caption: field() is the one that
+            // reads a field without throwing on it.
+            Shot shot;
+            shot.url         = field(item, "url");
+            shot.title       = field(item, "title");
+            shot.description = field(item, "description");
+            if (!shot.url.empty())
+                page.shots.push_back(shot);
+        }
+    }
     if (page.title.empty())
         error = "That project's page came back empty.";
     return page;

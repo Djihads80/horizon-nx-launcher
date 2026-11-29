@@ -41,6 +41,11 @@ std::vector<Item> installed(Kind kind, const std::string& instanceId, const std:
 bool find(Kind kind, const std::string& instanceId, const std::string& world,
     const std::string& file, Item& item);
 
+/// The installed file that came from one project, when the launcher has it — so a project's page can
+/// say "Uninstall" rather than "Install" for something that is already there.
+bool fromProject(Kind kind, const std::string& instanceId, const std::string& world,
+    const std::string& project, Item& item);
+
 /// Records what a file turned out to be, found by its content rather than by installing it: used when
 /// Modrinth is asked what a file nobody installed came from.
 void learn(Kind kind, const std::string& instanceId, const std::string& world,

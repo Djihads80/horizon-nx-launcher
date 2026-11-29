@@ -161,6 +161,26 @@ bool find(Kind kind, const std::string& instanceId, const std::string& world,
     return true;
 }
 
+bool fromProject(Kind kind, const std::string& instanceId, const std::string& world,
+    const std::string& project, Item& item)
+{
+    if (project.empty())
+        return false;
+
+    for (const Item& candidate : installed(kind, instanceId, world))
+    {
+        Item found;
+        if (!find(kind, instanceId, world, candidate.file, found))
+            continue;
+        if (found.project != project)
+            continue;
+
+        item = found;
+        return true;
+    }
+    return false;
+}
+
 void learn(Kind kind, const std::string& instanceId, const std::string& world,
     const std::string& file, const std::string& project, const std::string& title,
     const std::string& iconUrl)

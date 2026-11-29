@@ -9,6 +9,7 @@
 #include <glad/glad.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 
 namespace launcher
@@ -111,8 +112,14 @@ class SelfShot : public brls::RepeatingTask
 
 void startSelfCapture(const std::string& path)
 {
+    // Enough frames for the first screen, and for anything it fetches to arrive: a picture that is
+    // still downloading is what a shot is least useful for. HORIZON_SHOT_FRAMES lets a test wait.
+    long frames = 40;
+    if (const char* wanted = std::getenv("HORIZON_SHOT_FRAMES"))
+        frames = std::atol(wanted);
+
     // It registers itself, and a task only runs once it has been started.
-    auto* shot = new SelfShot(path, 40);
+    auto* shot = new SelfShot(path, frames);
     shot->start();
 }
 

@@ -1,13 +1,17 @@
 //! The four tabs, the frame around them (app icon, title, the account), and the screens they open.
 #pragma once
 
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <borealis.hpp>
 
 #include "auth.hpp"
+#include "content.hpp"
+#include "icons.hpp"
 #include "qr.hpp"
 #include "registry.hpp"
 #include "util.hpp"
@@ -96,6 +100,8 @@ class ModsPage : public brls::BoxLayout
 #ifdef HORIZON_DESKTOP
     /// The desktop harness opens a sub-tab without a controller to press L and R with.
     void tabForTest(unsigned index);
+    /// ...and starts multi-select with the first `count` files picked, as Y and A would.
+    void selectForTest(size_t count);
 #endif
 
   private:
@@ -106,13 +112,28 @@ class ModsPage : public brls::BoxLayout
     /// Opens the browser for the current sub-tab.
     void openBrowse();
     void pickWorld(const std::vector<std::string>& names);
+    /// Deletes one file, or every picked one while multi-select is on.
     void remove(const std::string& file, const std::string& title);
+    /// Picks or unpicks one row (A), and starts multi-select with it.
+    void toggle(const std::string& file);
+    /// Turns multi-select on or off; off forgets the picks (Y).
+    void selecting(bool on);
+    /// What a row shows on its right: "Selected", or the file's size.
+    static std::string marker(const content::Item& item, const std::set<std::string>& selected);
 
     brls::View* bar  = nullptr;
     brls::List* list = nullptr;
     unsigned active  = 0;
     std::string world; // where data packs go
     std::vector<brls::View*> retired;
+
+    /// Multi-select: the files picked so far, and whether picking is happening at all.
+    std::set<std::string> selected;
+    bool selecting_mode = false;
+    /// What the current tab lists, and the rows drawn for it — kept so a pick can repaint them
+    /// without rebuilding the list under the focus.
+    std::vector<content::Item> items;
+    std::map<std::string, brls::View*> rows;
 };
 
 /// Settings: accounts, appearance, and what the launcher does.

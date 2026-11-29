@@ -46,11 +46,36 @@ struct Hit
     bool installable = false;
 };
 
-/// One project's own page: the long description, its categories and its picture.
+/// One picture Modrinth shows on a project's page.
+struct Shot
+{
+    std::string url, title, description;
+};
+
+/// One project's own page: the long description, its categories, its picture and its screenshots.
 struct Project
 {
     std::string title, body, iconUrl, categories;
+    std::vector<Shot> shots;
 };
+
+/// One file of a project: a version someone published, with the size and checksum of its download.
+struct Version
+{
+    std::string id, name, number, channel, date, fileName, url, sha512, gameVersions;
+    uint64_t size = 0;
+};
+
+/// Every published version of a project, newest first. Blocking: call it from the worker.
+std::vector<Version> versions(const std::string& projectId, std::string& error);
+
+/// Downloads one version's file, checks it against its SHA-512 and puts it in `folder`. Blocking.
+/// `installed` is the file's name in that folder.
+bool installFile(const Version& version, const std::string& folder, std::string& installed,
+    std::string& error);
+
+/// The picture on a Modrinth user's profile, "" when the API has none for them. Blocking.
+std::string userAvatar(const std::string& username, std::string& error);
 
 /// What one file belongs to, as Modrinth knows it from the file's SHA-512.
 struct Owner
