@@ -144,8 +144,9 @@ already hidden two real bugs. It is for layout, crashes and logs.
 
 ## Working rules here
 
-- **Do not build the `.nro` while the player's game is running**, and don't build one before they have
-  agreed to test: an NRO build is minutes of CPU, and each console test costs them a reboot.
+- **Build the `.nro` on every change**, so one is always ready to test. The player asked for a build
+  per change: don't hold one back waiting for a "yes, test it", and don't skip it because the emulator
+  is up (say when you start one — it is minutes of CPU).
 - **Prove it on the desktop first, under ASAN when it's a crash**: `HORIZON_ASAN=1` plus an
   instrumented Borealis (`ninja -C desktop/scratch-asan/borealis` after editing it) is what named both
   real crashes so far. Build Borealis itself with `-fsanitize=address` or a use-after-free inside it
