@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cmath>
 #include <map>
 #include <memory>
 
@@ -1233,6 +1234,87 @@ class IconView : public brls::View
     std::string url, letter;
 };
 
+/// Long text that can be read to the end. The library scrolls a list only to follow the focus, and a
+/// description has nothing under it to focus, so everything past the first screenful used to be
+/// unreachable: this wraps the text to its own width, clips it to its own box and is moved by the
+/// page's Up and Down.
+class TextView : public brls::View
+{
+  public:
+    TextView(std::string text, unsigned fontSize)
+        : text(std::move(text))
+        , fontSize(fontSize)
+    {
+    }
+
+    /// New text — the description arrives from the network once the page is up: back to the top, and
+    /// the next draw measures it again.
+    void setText(std::string value)
+    {
+        this->text    = std::move(value);
+        this->offset  = 0.0f;
+        this->content = 0.0f;
+        this->invalidate();
+    }
+
+    /// Down is positive: the text moves up by `delta` pixels. Stops at both ends, and lands on a
+    /// whole line — a page step that stops mid-line reads as a printing mistake.
+    void scroll(float delta)
+    {
+        const float limit = std::max(0.0f, this->content - (float)this->getHeight());
+        float next        = std::min(std::max(0.0f, this->offset + delta), limit);
+        if (this->line > 0.0f && next < limit)
+            next = std::min(limit, std::floor(next / this->line) * this->line);
+
+        if (next == this->offset)
+            return;
+        this->offset = next;
+        this->invalidate();
+    }
+
+    /// One keypress: a screenful less a line, so what follows starts with a line already read.
+    float page() { return std::max(40.0f, (float)this->getHeight() - 30.0f); }
+
+    void draw(NVGcontext* vg, int x, int y, unsigned width, unsigned height, brls::Style* style,
+        brls::FrameContext* ctx) override
+    {
+        if (this->text.empty() || width == 0 || height == 0)
+            return;
+
+        nvgSave(vg);
+        nvgFontFaceId(vg, ctx->fontStash->regular);
+        nvgFontSize(vg, (float)this->fontSize);
+        nvgTextLineHeight(vg, 1.3f);
+        nvgTextAlign(vg, NVG_ALIGN_LEFT);
+
+        // Where the first line's baseline goes so the text starts at the top of the box, and how tall
+        // the wrapped text is. Both need the font set first; the bounds call leaves it alone.
+        float ascender = 0.0f, descender = 0.0f, lineHeight = 0.0f;
+        nvgTextMetrics(vg, &ascender, &descender, &lineHeight);
+        this->line = lineHeight * 1.3f; // the advance nvgTextBox uses between lines
+
+        float bounds[4];
+        nvgTextBoxBounds(vg, 0.0f, ascender, (float)width, this->text.c_str(), nullptr, bounds);
+        this->content = bounds[3];
+        // Text can get shorter while the page is up (the placeholder being replaced, a wider window):
+        // an offset from the longer text would leave the box scrolled past the end.
+        this->offset = std::min(this->offset, std::max(0.0f, this->content - (float)height));
+
+        nvgScissor(vg, (float)x, (float)y, (float)width, (float)height);
+        nvgFillColor(vg, ctx->theme->textColor);
+        nvgTextBox(
+            vg, (float)x, (float)y + ascender - this->offset, (float)width, this->text.c_str(), nullptr);
+        nvgRestore(vg);
+    }
+
+  private:
+    std::string text;
+    unsigned fontSize;
+    float offset  = 0.0f; // how far the text is scrolled up, in pixels
+    float content = 0.0f; // how tall the wrapped text is, measured while drawing
+    float line    = 0.0f; // how tall one line is, measured with it
+};
+
 /// One project, up close: picture, name, short description, categories and author down the left; the
 /// project's own description on the right, with Install above it.
 class ModDetailPage : public brls::BoxLayout
@@ -1261,20 +1343,32 @@ class ModDetailPage : public brls::BoxLayout
             left->addView(ui::text("by " + hit.author, true, 17));
         this->addView(left);
 
-        auto* right = new brls::List();
-        right->setMargins(0, 0, 0, 0);
+        auto* right = new brls::BoxLayout(brls::BoxLayoutOrientation::VERTICAL);
+        right->setMargins(0, 12, 0, 12);
         right->setSpacing(12);
 
         // A row even when it can't be installed: a page with nothing focusable in it has no focus at
-        // all, and the list then has nothing to keep on screen.
+        // all, and nothing would then answer Up, Down or Back.
         right->addView(ui::item(hit.installable ? "Install" : hit.verdict, hit.note,
             hit.installable ? std::function<void()>([this] { this->install(); }) : nullptr));
 
-        // The long description is read from the project's own page, so it is a label that fills in.
-        this->body = ui::text("Reading Modrinth's description…", true, 18);
-        right->addView(this->body);
+        // The long description is read from the project's own page, so it is text that fills in.
+        this->body = new TextView("Reading Modrinth's description…", 19);
+        right->addView(this->body, true);
 
         this->addView(right, true);
+
+        // A screenful at a time, on the directions that would otherwise move a focus: the description
+        // is the only thing here that is longer than the box it sits in, and the library will not
+        // scroll to anything that has no focus.
+        this->registerAction("Down", brls::Key::DDOWN, [this] {
+            this->body->scroll(this->body->page());
+            return true;
+        });
+        this->registerAction("Up", brls::Key::DUP, [this] {
+            this->body->scroll(-this->body->page());
+            return true;
+        });
 
         auto page  = std::make_shared<Project>();
         auto error = std::make_shared<std::string>();
@@ -1338,7 +1432,7 @@ class ModDetailPage : public brls::BoxLayout
     Hit hit;
     Kind kind;
     std::string world;
-    brls::Label* body = nullptr;
+    TextView* body = nullptr;
     AlivePtr alive    = std::make_shared<Alive>();
 };
 
@@ -1347,7 +1441,12 @@ void ModsPage::openDetail(size_t index)
     if (index >= this->results.size())
         return;
 
-    brls::Application::pushView(new ModDetailPage(this->results[index], this->kind, this->world));
+    ModDetailPage* page = new ModDetailPage(this->results[index], this->kind, this->world);
+    brls::Application::pushView(page);
+    // pushView gives a pushed view Plus to quit and Minus to the frame-rate counter, and nothing else:
+    // the library's Back lives on an AppletFrame, which this page is not. Without this, B did nothing
+    // and the only way off the page was to quit the app.
+    bindBack(page);
 }
 
 // ----- Settings ------------------------------------------------------------------------------
@@ -1747,7 +1846,9 @@ void openScreenForTest(const std::string& name)
         hit.note        = "A Java mod: Horizon has no Java runtime.";
         hit.iconUrl =
             "https://cdn.modrinth.com/data/AANobbMI/295862f4724dc3f78df3447ad6072b2dcd3ef0c9_96.webp";
-        brls::Application::pushView(new ModDetailPage(hit, Kind::Mod, ""));
+        ModDetailPage* page = new ModDetailPage(hit, Kind::Mod, "");
+        brls::Application::pushView(page);
+        bindBack(page);
         return;
     }
 
